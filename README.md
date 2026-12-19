@@ -1,179 +1,71 @@
 <div align="center">
-  <img src="media/logo.png" alt="Disc Golf Designer Pro Logo" width="80" height="80">
-  <h1>Disc Golf Designer Pro</h1>
+  <img src="public/icons/icon-192.png" alt="" width="80" height="80">
+  <h1>Disc Golf Designer</h1>
+  <p><b>Design a custom multi-color 3D-printed disc golf disc from a photo, an AI prompt, or text, then export a Bambu Studio project that's ready to print.</b></p>
 </div>
 
-A professional, industry-grade disc golf design tool built with Python and Streamlit. Create PDGA-compliant disc designs with real-time visualization, interactive controls, and 3D model generation.
+Think MakerWorld's keychain maker, but for a disc you can actually throw:
 
-<div align="center">
+1. **Pick a mold**: putter, midrange, fairway driver or mini marker. You can tune diameter, height, rim, plate, nose, shoulder and inner lip, with a live cross-section.
+2. **Add top-face art**: upload an image, **generate one with AI** (your prompt is wrapped so the art comes out circular, bold and flat), or build a **text badge** with arc text and a ring.
+3. **Pick colors**: one disc-body color plus up to 3 art colors (AMS Lite = 4 slots). Colors are **auto-matched to real Bambu filaments** in the same material family, so the art fuses to the disc.
+4. **Print**: see the weight, filament cost, print time, color changes and purge waste, plus a manufacturability checklist. Then export a **Bambu Studio `.3mf`** with every color pre-assigned to its AMS slot (or an STL per color), plus a print guide with the exact settings.
 
-[![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://disc-golf-designer.streamlit.app)
+It runs in the browser on desktop or phone, installs as a **PWA**, and works offline. Everything is processed on your device.
 
-![Disc Golf Designer](https://img.shields.io/badge/Python-3.8%2B-blue)
-![Streamlit](https://img.shields.io/badge/Streamlit-Latest-red)
-![License](https://img.shields.io/badge/License-MIT-green)
-![Live App](https://img.shields.io/badge/Live%20App-Online-brightgreen)
+## Why it prints well
 
-</div>
+The disc prints **upside-down, top face on the textured plate**. That one decision is what makes the art practical:
 
----
+- The art lives in the **first 2–4 layers only** (0.4 / 0.6 / 0.8 mm), like MakerWorld coasters. Color changes happen only there, so a 3-color disc costs about 6 changes, not hundreds.
+- The top face comes out perfectly flat with the plate texture, and the art is inlaid flush (it isn't a raised sticker, so it won't wear off).
+- The cavity opens upward, so the rim and flight plate need **no supports**. Every shape is checked so the shoulder stays at or under 45° from vertical.
+- Art is cleaned for a 0.4 mm nozzle: nearest-filament mapping (no dithering noise), a majority filter, removal of specks too small to print, and diagonal-pinch repair.
+- Each color is an exact, **watertight** extruded part that tiles the top slab with no gaps or overlaps. That's verified in the tests by welding vertices the way a slicer does.
+- **Target weight → infill**: pick a weight (for example 168 g) and the app solves for the infill that hits it. Walls and shells stay solid.
 
-<div align="center">
-  <img src="media/ad.png" alt="Disc Golf Designer Advertisement" width="400">
-  <br>
-  <em>Experience professional disc design with real-time visualization and PDGA compliance validation!</em>
-  
-  <br><br>
-  
-  <!-- MP4 Video with Audio -->
-  <!-- MP4 Video with Audio -->
-  <details>
-    <summary>📹 <strong>Watch Full Video Demo with Audio</strong> (Click to expand)</summary>
-    <br>
-    <video width="400" controls>
-      <source src="media/ad.mp4" type="video/mp4">
-      <a href="media/ad.mp4">Download Video</a> if your browser doesn't support embedded video.
-    </video>
-    <br>
-    <em>🔊 Full demonstration with audio narration!</em>
-    <br><br>
-    <a href="media/ad.mp4" download>📥 Download Video (MP4)</a>
-  </details>
-</div>
+## Filament library (8 lines)
 
----
+| Line | Role |
+|---|---|
+| **Bambu PETG HF** ★★★★★ | Recommended body: tough, survives trees and cold |
+| Bambu PETG Translucent | Glassy body, pairs with PETG HF art |
+| Bambu PLA Tough+ | Easiest strong-ish body, PLA art colors |
+| Bambu PLA Basic / Matte | Widest colors; brittle as a body (casual / wall-hanger) |
+| Bambu PLA Silk+ / Glow | Accent art only |
+| Bambu TPU 95A HF | Single-color flexible experiments (not AMS Lite) |
 
-## Features
+Prices are editable estimates ($/kg) on the Print tab. Mixing PLA and PETG in one disc is flagged as a failure, because the art layer would peel.
 
-### 🎯 **Core Functionality**
-- **7-Point Control System**: Interactive control points with proper geometric constraints
-- **Real-time Validation**: PDGA compliance checking with instant feedback
-- **Spline Curves**: Bezier curves between control points with tangent control
-- **Professional Visualization**: Interactive 2D cross-section and top-view displays
-- **3D Model Generation**: Export STL files for 3D printing or CAD
+## Printers
 
-### 📏 **PDGA Compliance**
-- Diameter: 210-230mm validation
-- Height: 10-30mm validation
-- Weight: 150-180g estimation and validation
-- Rim specifications: Depth (5-25mm) and Width (10-25mm)
-- Flight plate thickness: 1-4mm recommendations
+Bambu Lab A1 (Combo), A1 mini, P1S, X1C and H2D. A full-size disc (~212 mm) needs a 256 mm bed. The A1 mini fits the mini marker disc.
 
-### 🎨 **Professional UI/UX**
-- Clean, modern interface with gradient styling
-- Hover tooltips for all parameters
-- Color-coded validation (errors in red, warnings in yellow, success in green)
-- Responsive design with sidebar controls
-- Professional metric cards and status indicators
+## Run it
 
-### 🔧 **Control Points System**
-1. **Flight Plate Top** (Origin, Fixed)
-2. **Shoulder** (Adjustable with constraints)
-3. **Nose** (Leftmost point, adjustable)
-4. **Lower Rim Profile** (Adjustable with constraints)
-5. **Rim Bottom** (Bottommost point, adjustable)
-6. **Rim Wall** (Adjustable with constraints)
-7. **Flight Plate Bottom** (Fixed X, adjustable Y)
-
-### 📊 **Calculations**
-- **Radius & Diameter**: Distance from center to nose
-- **Flight Plate Thickness**: Distance between top and bottom plates
-- **Total Disc Thickness**: Overall height of the disc
-- **Weight Estimation**: Based on volume calculation and plastic density
-- **Rim Dimensions**: Depth and width measurements
-
-## 🌐 Live Application
-
-**Try it now!** 🔗 **[https://disc-golf-designer.streamlit.app](https://disc-golf-designer.streamlit.app)**
-
-No installation required - use the live web application instantly!
-
-## 💻 Local Installation
-
-1. **Clone or download the project files**:
-   ```bash
-   git clone https://github.com/bin2ai/disc-golf-designer.git
-   cd disc-golf-designer
-   ```
-
-2. **Install Python dependencies**:
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-## 🚀 Usage
-
-### Online (Recommended)
-Visit **[https://disc-golf-designer.streamlit.app](https://disc-golf-designer.streamlit.app)** and start designing immediately!
-
-### Local Development
-1. **Start the application**:
-   ```bash
-   streamlit run app.py
-   ```
-
-2. **Open your browser** to the displayed URL (usually `http://localhost:8501`)
-
-### Design Your Disc
-   - Use the sidebar controls to adjust control points
-   - Modify curve parameters for smooth transitions
-   - Watch real-time validation and calculations
-   - Export 3D models when satisfied with your design
-
-## Control Point Constraints
-
-The application enforces realistic geometric constraints:
-
-- **Point 2 (Shoulder)**: Must be left of Point 1, right of Point 3, below Point 1, above Point 3
-- **Point 3 (Nose)**: Leftmost point, must be left of Point 2, below Point 2, above Point 4
-- **Point 4 (Lower Rim)**: Must be right of Point 3, left of Point 5, below Point 3, above Point 5
-- **Point 5 (Rim Bottom)**: Bottommost point, must be right of Point 4, left of Point 6, below Point 4
-- **Point 6 (Rim Wall)**: Must be right of Point 5, left of Point 1, below Point 2, above Point 3
-- **Point 7 (Flight Plate Bottom)**: Must be above Point 2, below Point 1
-
-## Curve System
-
-- **Bezier Curves**: Smooth transitions between all adjacent points (except 1↔7)
-- **Straight Line**: Points 1 and 7 are connected with a straight line (flight plate edge)
-- **Boundary Validation**: Curves cannot exceed the boundaries of their control points
-- **Tangent Control**: Adjust curve strength and angle for precise shaping
-
-## Export Options
-
-- **STL Files**: Generate 3D printable models
-- **CSV Specifications**: Export detailed measurements
-- **Real-time Validation**: Instant PDGA compliance checking
-
-## Technical Details
-
-- **Framework**: Streamlit for web interface
-- **Visualization**: Plotly for interactive charts
-- **3D Generation**: numpy-stl for STL file creation
-- **Mathematics**: NumPy and SciPy for calculations
-- **Styling**: Custom CSS for professional appearance
-
-## PDGA Standards Reference
-
-The application validates against official PDGA disc specifications:
-- Maximum diameter: 230mm
-- Minimum diameter: 210mm  
-- Maximum height: 30mm
-- Minimum height: 10mm
-- Weight range: 150-180g
-
-## File Structure
-
-```
-disc_golf_designer/
-├── disc_designer.py      # Main application
-├── requirements.txt      # Python dependencies
-└── README.md            # This file
+```bash
+npm install
+npm run dev        # http://localhost:5173
+npm test           # geometry, topology, estimates, 3MF structure
+npm run build      # static site in dist/ (deploys to GitHub Pages via CI)
 ```
 
-## Support
+## AI art
 
-For issues or feature requests, please refer to the application's built-in help tooltips and validation messages.
+- **Pollinations** (default): free, no key.
+- **OpenAI** (`gpt-image-1`): paste your key on the Art tab. It's stored only in your browser's localStorage and sent only to api.openai.com.
 
----
+## Roadmap
 
-**Built with ❤️ for the disc golf community**
+- Side-rim and underside art; a bead option; domed tops via variable-height art.
+- Vector smoothing of the art edges (currently exact 0.3–0.5 mm pixel steps).
+- Web Worker for the export mesh on very fine art.
+- iOS / Android app: wrap `dist/` with [Capacitor](https://capacitorjs.com/) (`npx cap add ios`). The app is already offline-capable and touch-first.
+
+## Notes and caveats
+
+- Weight, cost and time are transparent planning estimates (see `src/core/estimate.ts`). Bambu Studio's slice preview is the final word.
+- PDGA numbers are sanity checks. A home-printed disc is not PDGA-approved for sanctioned play.
+- The previous Python/Streamlit version lives in [`legacy/streamlit/`](legacy/streamlit/).
+
+MIT licensed.
