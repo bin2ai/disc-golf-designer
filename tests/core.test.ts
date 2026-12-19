@@ -1,9 +1,10 @@
 import { unzipSync, strFromU8 } from 'fflate';
 import { tracePolygons } from '../src/core/contours';
 import { artGridSize, buildDisc, DEFAULT_BUILD } from '../src/core/disc';
-import { estimate, infillForWeight, DEFAULT_SETTINGS } from '../src/core/estimate';
+import { estimate, infillForWeight, DEFAULT_SETTINGS, type EstimateInput } from '../src/core/estimate';
 import { extrudeInto, manifoldReport, signedVolume, type Mesh } from '../src/core/mesh';
-import { buildProfile, DISC_PRESETS, overhangReport, revolvedVolume } from '../src/core/profile';
+import { ALL_MOLDS, MOLDS, MINI, getMold } from '../src/core/molds';
+import { buildProfile, overhangReport, revolvedVolume } from '../src/core/profile';
 import { circleMask, cleanup, mapToPalette, autoPalette, removePinches, type Raster } from '../src/core/quantize';
 import { runChecks } from '../src/core/checks';
 import { buildThreeMf } from '../src/export/threemf';
@@ -18,39 +19,86 @@ function maskFrom(rows: string[]): { mask: Uint8Array; w: number; h: number } {
   return { mask, w, h };
 }
 
-describe('profile', () => {
-  for (const preset of DISC_PRESETS) {
-    it(`${preset.id}: prints support-free top-face-down`, () => {
-      const prof = buildProfile(preset.params, 0.6);
+const AVIAR = getMold('innova-aviar-putt-approach');
+const printerA1 = getPrinter('a1');
+
+function input(params = AVIAR.params, spools: Spool[] = [{ lineId: 'petg-hf', color: 'White' }], settings = DEFAULT_SETTINGS): EstimateInput {
+  const model = buildDisc(params, null, 1);
+  return { params, shoulder: 'chamfer', model, spools, hexes: spools.map(spoolHex), printer: printerA1, settings };
+}
+
+describe('molds and profile', () => {
+  it('ships the 28 PDGA-verified molds plus the mini', () => {
+    expect(MOLDS.length).toBe(28);
+    expect(ALL_MOLDS).toContain(MINI);
+  });
+
+  for (const mold of ALL_MOLDS) {
+    it(`${mold.id}: print-safe shoulder prints support-free top-face-down`, () => {
+      const prof = buildProfile(mold.params, 0.6);
       const oh = overhangReport(prof.body, 0.6);
       expect(oh.worstDeg).toBeLessThanOrEqual(45.5);
       expect(revolvedVolume(prof.body)).toBeGreaterThan(0);
+      // The chamfer only adds material at the top edge: the nose (max radius) is kept.
+      expect(Math.max(...prof.solid.map((q) => q[0]))).toBeCloseTo(mold.params.d / 2, 1);
     });
   }
 
+  it('exact mold mode keeps the source shoulder (which needs supports)', () => {
+    const exact = buildProfile(AVIAR.params, 0.6, 'exact');
+    expect(exact.shoulderChange).toBe(0);
+    expect(overhangReport(exact.body, 0.6).worstDeg).toBeGreaterThan(60);
+  });
+
+  it('every PDGA mold is inside the PDGA dimension limits', () => {
+    for (const m of MOLDS) {
+      const p = m.params;
+      const pct = (100 * p.rd) / p.d;
+      expect(p.d, m.id).toBeGreaterThanOrEqual(210);
+      expect(pct, m.id).toBeGreaterThanOrEqual(5);
+      expect(pct, m.id).toBeLessThanOrEqual(12);
+      expect(p.rd, m.id).toBeGreaterThanOrEqual(11);
+      expect(p.rw, m.id).toBeLessThanOrEqual(26);
+      expect(p.d - 2 * p.rw, m.id).toBeGreaterThanOrEqual(158);
+    }
+  });
+
   it('Pappus volume matches the revolved mesh volume', () => {
-    const p = DISC_PRESETS[0].params;
-    const disc = buildDisc(p, null, 1, { ...DEFAULT_BUILD, segments: 720 });
+    const disc = buildDisc(AVIAR.params, null, 1, { ...DEFAULT_BUILD, segments: 720 });
     const body = disc.parts[0];
     expect(signedVolume(body.mesh)).toBeGreaterThan(0);
     expect(Math.abs(signedVolume(body.mesh) - body.volume) / body.volume).toBeLessThan(0.002);
     expect(manifoldReport(body.mesh)).toEqual({ boundaryEdges: 0, nonManifoldEdges: 0 });
   });
+});
 
-  it('every preset can hit its class weight in PETG HF via infill', () => {
-    const printer = getPrinter('a1');
-    for (const preset of DISC_PRESETS) {
-      const disc = buildDisc(preset.params, null, 1);
-      const spools: Spool[] = [{ lineId: 'petg-hf', color: 'White' }];
-      const hexes = [spoolHex(spools[0])];
-      const [lo, hi] = preset.targetWeight;
-      const target = (lo + hi) / 2;
-      const sol = infillForWeight(disc, spools, hexes, printer, DEFAULT_SETTINGS, target);
-      const est = estimate(disc, spools, hexes, printer, { ...DEFAULT_SETTINGS, infill: sol.infill });
+describe('estimates (calibrated against PrusaSlicer, see docs/VALIDATION.md)', () => {
+  // PrusaSlicer 2.7.2, A1-like config, PETG 1.28 g/cm3, 4 walls, 5 top / 3 bottom layers.
+  const slicer: [string, 'grid' | 'gyroid', number, number, number][] = [
+    ['innova-aviar-putt-approach', 'gyroid', 0.3, 176.56, 347],
+    ['innova-teebird', 'grid', 0.3, 154.27, 204],
+    ['innova-destroyer', 'gyroid', 0.5, 162.13, 368],
+    ['mini-marker', 'gyroid', 0.2, 24.95, 39],
+  ];
+  for (const [id, pattern, infill, grams, minutes] of slicer) {
+    it(`${id} ${pattern} ${infill * 100}%: within 6% weight and 20% time of the slicer`, () => {
+      const e = estimate(input(getMold(id).params, undefined, { ...DEFAULT_SETTINGS, pattern, infill }));
+      expect(Math.abs(e.discGrams - grams) / grams).toBeLessThan(0.06);
+      // Our time adds 5 min of printer start-up that the slicer leaves out.
+      expect(Math.abs((e.printSeconds - 300) / 60 - minutes) / minutes).toBeLessThan(0.2);
+    });
+  }
+
+  it('every PDGA mold reaches 170 g (or its max) in TPU for AMS by tuning infill', () => {
+    for (const m of MOLDS) {
+      const target = Math.min(170, Math.floor(m.maxWeight));
+      const inp = input(m.params, [{ lineId: 'tpu-for-ams', color: 'White' }]);
+      const sol = infillForWeight(inp, target, 0.05);
+      const est = estimate({ ...inp, settings: { ...inp.settings, infill: sol.infill } });
       // eslint-disable-next-line no-console
-      console.log(`${preset.id}: ${est.discGrams.toFixed(1)} g @ ${(sol.infill * 100).toFixed(0)}% infill, ${(est.printSeconds / 3600).toFixed(2)} h`);
-      expect(sol.reachable).toBe(true);
-      expect(Math.abs(est.discGrams - target)).toBeLessThan(0.5);
+      console.log(`${m.name}: ${est.discGrams.toFixed(1)} g @ ${(sol.infill * 100).toFixed(0)}% gyroid, ${(est.printSeconds / 3600).toFixed(1)} h`);
+      if (sol.reachable) expect(Math.abs(est.discGrams - target)).toBeLessThan(0.5);
+      else expect(est.discGrams).toBeGreaterThan(target); // shell alone is heavier than the target
     }
   });
 });
@@ -111,7 +159,7 @@ function syntheticArt(n: number): Raster {
 }
 
 describe('full pipeline', () => {
-  const preset = DISC_PRESETS[0];
+  const preset = AVIAR;
   const { n, artRadius } = artGridSize(preset.params, DEFAULT_BUILD);
   const img = syntheticArt(n);
   const mask = circleMask(n, n, artRadius / DEFAULT_BUILD.pixelSize);
@@ -160,22 +208,30 @@ describe('full pipeline', () => {
 
   it('estimates and checks are sane for a 3-color A1 print', () => {
     const printer = getPrinter('a1');
-    const est = estimate(disc, spools, hexes, printer, DEFAULT_SETTINGS);
+    const est = estimate({ params: preset.params, shoulder: 'chamfer', model: disc, spools, hexes, printer, settings: DEFAULT_SETTINGS });
     expect(est.colorChanges).toBe(3 * 2);
     expect(est.totalCost).toBeGreaterThan(1);
     expect(est.totalCost).toBeLessThan(10);
     const checks = runChecks({
-      params: preset.params, artDepth: 0.6, printer, spools, hexes,
-      usedColorIndices: [0, 1, 2], est, targetWeight: preset.targetWeight, islandsRemoved, isMini: false,
+      params: preset.params, shoulder: 'chamfer', artDepth: 0.6, printer, spools, hexes,
+      usedColorIndices: [0, 1, 2], est, targetWeight: [150, 176], islandsRemoved, isMini: false,
     });
     expect(checks.filter((c) => c.level === 'fail')).toEqual([]);
     const mixed = runChecks({
-      params: preset.params, artDepth: 0.6, printer: getPrinter('a1mini'),
+      params: preset.params, shoulder: 'chamfer', artDepth: 0.6, printer: getPrinter('a1mini'),
       spools: [spools[0], { lineId: 'pla-basic', color: 'Red' }], hexes,
       usedColorIndices: [0, 1], est, islandsRemoved: 0, isMini: false,
     });
     const fails = mixed.filter((c) => c.level === 'fail').map((c) => c.id).sort();
     expect(fails).toEqual(['family', 'fit']);
+    // TPU 95A HF cannot feed through the AMS Lite: fine alone, a failure with art.
+    const tpu: Spool = { lineId: 'tpu-95a-hf', color: 'Black' };
+    const base = { params: preset.params, shoulder: 'chamfer' as const, artDepth: 0.6, printer, hexes, est, islandsRemoved: 0, isMini: false };
+    const single = runChecks({ ...base, spools: [tpu], usedColorIndices: [0] });
+    expect(single.filter((c) => c.level === 'fail')).toEqual([]);
+    const multi = runChecks({ ...base, spools: [tpu, { lineId: 'tpu-for-ams', color: 'Red' }], usedColorIndices: [0, 1] });
+    expect(multi.filter((c) => c.level === 'fail').map((c) => c.id)).toEqual(['ams']);
+    expect(runChecks({ ...base, spools, usedColorIndices: [0, 1, 2] }).find((c) => c.id === 'pdga')?.level).toBe('pass');
   });
 
   it('writes a Bambu Studio 3MF with per-part AMS slots', () => {
@@ -186,10 +242,13 @@ describe('full pipeline', () => {
     );
     const cfg = strFromU8(files['Metadata/model_settings.config']);
     expect(cfg).toContain('<object id="5">');
+    expect(cfg).toContain('<metadata key="object_id" value="5"/>');
+    expect(cfg).toContain('<assemble_item object_id="5"');
     expect((cfg.match(/<part id=/g) ?? []).length).toBe(4);
     expect(cfg).toMatch(/Art 2: Blue"\/>\s*<metadata key="extruder" value="3"/);
     const model = strFromU8(files['3D/3dmodel.model']);
     expect(model).toContain('<component objectid="4"/>');
+    expect(model).toContain('<metadata name="BambuStudio:3mfVersion">1</metadata>');
     expect(meshToStl(disc.parts[0].mesh).length).toBe(84 + (disc.parts[0].mesh.indices.length / 3) * 50);
   });
 });
@@ -210,7 +269,7 @@ function weld(m: Mesh): Mesh {
 
 describe('slicer-grade topology', () => {
   it('random noisy art: every part stays manifold after welding vertices', () => {
-    const p = DISC_PRESETS[3].params; // mini: small grid, fast
+    const p = MINI.params; // small grid, fast
     const opts = { ...DEFAULT_BUILD, pixelSize: 0.5 };
     const { n } = artGridSize(p, opts);
     let seed = 7;

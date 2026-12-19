@@ -5,6 +5,14 @@
 // (see BambuStudio src/libslic3r/Format/bbs_3mf.cpp: <object id> / <part id subtype>
 // / <metadata key="extruder">; part id = the component's objectid). Opening the file
 // gives a ready-to-slice disc with every color already on the right AMS slot.
+//
+// Layout follows the shape that Kromacut (github.com/vycdev/Kromacut, a widely used
+// open-source multi-color 3MF generator) ships to Bambu Studio and OrcaSlicer users:
+// BambuStudio:3mfVersion metadata, one assembly object with per-part extruders, and a
+// <plate> + <assemble> block in model_settings.config. We deliberately write no
+// project_settings.config: Bambu Studio ignores it for files from other applications,
+// and a partial one is a known way to crash OrcaSlicer. Users pick printer, process
+// and filament presets in the slicer, as the print guide says.
 
 import { zipSync, strToU8 } from 'fflate';
 import type { DiscModel } from '../core/disc';
@@ -49,7 +57,8 @@ export function buildThreeMf(model: DiscModel, opts: ThreeMfOptions): Uint8Array
   const components = parts.map((_, i) => `<component objectid="${i + 1}"/>`).join('');
   const [cx, cy] = opts.bedCenter;
   const modelXml = `<?xml version="1.0" encoding="UTF-8"?>
-<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">
+<metadata name="BambuStudio:3mfVersion">1</metadata>
 <metadata name="Application">DiscGolfDesigner-2.0</metadata>
 <metadata name="Title">${esc(opts.name)}</metadata>
 <metadata name="Description">${esc(opts.description ?? 'Custom disc designed with Disc Golf Designer. Prints top-face-down, no supports.')}</metadata>
@@ -74,6 +83,18 @@ ${objects}
     <metadata key="extruder" value="${opts.slotForColor[0] ?? 1}"/>
 ${partCfg}
   </object>
+  <plate>
+    <metadata key="plater_id" value="1"/>
+    <metadata key="plater_name" value=""/>
+    <metadata key="locked" value="false"/>${opts.thumbnailPng ? '\n    <metadata key="thumbnail_file" value="Metadata/plate_1.png"/>' : ''}
+    <model_instance>
+      <metadata key="object_id" value="${assemblyId}"/>
+      <metadata key="instance_id" value="0"/>
+    </model_instance>
+  </plate>
+  <assemble>
+    <assemble_item object_id="${assemblyId}" instance_id="0" transform="1 0 0 0 1 0 0 0 1 ${num(cx)} ${num(cy)} 0" offset="0 0 0"/>
+  </assemble>
 </config>
 `;
 

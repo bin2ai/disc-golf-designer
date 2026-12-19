@@ -1,5 +1,6 @@
 // Printer capabilities used for fit checks, color-slot limits and time estimates.
-// Build volumes are Bambu Lab published specs. Timing figures are planning estimates.
+// Build volumes are Bambu Lab published specs. Filament change time on the A1 is about
+// 25 s load + 29 s unload (Bambu wiki), plus purging at the default flush volumes.
 
 export interface Printer {
   id: string;
@@ -13,8 +14,6 @@ export interface Printer {
   changeSeconds: number;
   /** Bambu Studio printer preset name, used in the print guide. */
   studioPreset: string;
-  /** Typical sustained volumetric flow for solid parts with HF/standard filament, mm^3/s. */
-  effectiveFlow: number;
 }
 
 export const PRINTERS: Printer[] = [
@@ -25,9 +24,8 @@ export const PRINTERS: Printer[] = [
     colorSlots: 4,
     amsName: 'AMS Lite',
     enclosed: false,
-    changeSeconds: 75,
+    changeSeconds: 85,
     studioPreset: 'Bambu Lab A1 0.4 nozzle',
-    effectiveFlow: 11,
   },
   {
     id: 'a1mini',
@@ -36,9 +34,8 @@ export const PRINTERS: Printer[] = [
     colorSlots: 4,
     amsName: 'AMS Lite',
     enclosed: false,
-    changeSeconds: 70,
+    changeSeconds: 85,
     studioPreset: 'Bambu Lab A1 mini 0.4 nozzle',
-    effectiveFlow: 10,
   },
   {
     id: 'p1s',
@@ -49,7 +46,6 @@ export const PRINTERS: Printer[] = [
     enclosed: true,
     changeSeconds: 80,
     studioPreset: 'Bambu Lab P1S 0.4 nozzle',
-    effectiveFlow: 13,
   },
   {
     id: 'x1c',
@@ -60,18 +56,16 @@ export const PRINTERS: Printer[] = [
     enclosed: true,
     changeSeconds: 80,
     studioPreset: 'Bambu Lab X1 Carbon 0.4 nozzle',
-    effectiveFlow: 13,
   },
   {
     id: 'h2d',
     name: 'Bambu Lab H2D (AMS 2 Pro)',
-    bed: { x: 325, y: 320, z: 325 },
+    bed: { x: 350, y: 320, z: 325 },
     colorSlots: 4,
     amsName: 'AMS 2 Pro',
     enclosed: true,
     changeSeconds: 60,
     studioPreset: 'Bambu Lab H2D 0.4 nozzle',
-    effectiveFlow: 16,
   },
 ];
 

@@ -4,8 +4,9 @@ import { generateImage, type Provider } from './ai/generate';
 import { runChecks, type Check } from './core/checks';
 import { hexToRgb, hexToLab, labDist2 } from './core/color';
 import { artGridSize, buildDisc, volumeModel, DEFAULT_BUILD, type BuildOptions } from './core/disc';
-import { estimate, formatDuration, infillForWeight, DEFAULT_SETTINGS, type Estimate, type PrintSettings } from './core/estimate';
-import { buildProfile, DISC_PRESETS, overhangReport, type DiscParams } from './core/profile';
+import { estimate, formatDuration, infillForWeight, DEFAULT_SETTINGS, type Estimate, type EstimateInput, type InfillPattern, type PrintSettings } from './core/estimate';
+import { ALL_MOLDS, flightEst, getMold, type MoldCategory, type MoldParams } from './core/molds';
+import { buildProfile, overhangReport, sourcePrintProfile, type ShoulderMode } from './core/profile';
 import { autoPalette, circleMask, cleanup, mapToPalette, type LabelGrid } from './core/quantize';
 import { FILAMENTS, getFilament, spoolHex, spoolLabel, spoolsForFamily, type Spool } from './data/filaments';
 import { getPrinter, PRINTERS } from './data/printers';
@@ -22,8 +23,9 @@ type Source = 'none' | 'image' | 'text';
 
 interface State {
   name: string;
-  presetId: string;
-  params: DiscParams;
+  moldId: string;
+  params: MoldParams;
+  shoulder: ShoulderMode;
   printerId: string;
   body: Spool;
   art: Spool[]; // up to colorSlots - 1
@@ -42,20 +44,21 @@ interface State {
   priceOverrides: Record<string, number>;
 }
 
-const STORE_KEY = 'dgd.v2.state';
+const STORE_KEY = 'dgd.v3.state'; // v3: PDGA mold geometry (v2 used invented presets)
 const KEY_STORE = 'dgd.v2.openaiKey';
 
 function defaultState(): State {
-  const p = DISC_PRESETS[0];
+  const m = getMold('innova-aviar-putt-approach');
   return {
     name: 'My Disc',
-    presetId: p.id,
-    params: { ...p.params },
+    moldId: m.id,
+    params: { ...m.params },
+    shoulder: 'chamfer',
     printerId: 'a1',
-    body: { lineId: 'petg-hf', color: 'White' },
+    body: { lineId: 'tpu-for-ams', color: 'White' },
     art: [
-      { lineId: 'petg-hf', color: 'Orange' },
-      { lineId: 'petg-hf', color: 'Black' },
+      { lineId: 'tpu-for-ams', color: 'Red' },
+      { lineId: 'tpu-for-ams', color: 'Black' },
     ],
     source: 'text',
     imageUrl: null,
@@ -66,17 +69,30 @@ function defaultState(): State {
     cleanLevel: 1,
     settings: { ...DEFAULT_SETTINGS },
     matchWeight: true,
-    targetWeight: Math.round((p.targetWeight[0] + p.targetWeight[1]) / 2),
+    targetWeight: defaultTarget(m.id),
     provider: 'pollinations',
     prompt: '',
     priceOverrides: {},
   };
 }
 
+/** Printed discs people throw weigh 150-181 g; default to 170 g or the PDGA max. */
+function defaultTarget(moldId: string): number {
+  const m = getMold(moldId);
+  return m.category === 'mini' ? 25 : Math.min(170, Math.floor(m.maxWeight));
+}
+function weightRange(): [number, number] {
+  const m = mold();
+  return m.category === 'mini' ? [15, 40] : [150, Math.floor(Math.min(m.maxWeight, 200))];
+}
+
 function loadState(): State {
   try {
     const raw = localStorage.getItem(STORE_KEY);
-    if (raw) return { ...defaultState(), ...JSON.parse(raw) };
+    if (raw) {
+      const st = JSON.parse(raw);
+      return { ...defaultState(), ...st, settings: { ...DEFAULT_SETTINGS, ...st.settings } };
+    }
   } catch { /* ignore */ }
   return defaultState();
 }
@@ -122,13 +138,15 @@ function fileSafe(s: string): string {
 }
 
 const printer = () => getPrinter(S.printerId);
-const preset = () => DISC_PRESETS.find((p) => p.id === S.presetId) ?? DISC_PRESETS[0];
+const mold = () => getMold(S.moldId);
+const isMini = () => mold().category === 'mini';
 const family = () => getFilament(S.body.lineId).family;
 const maxArt = () => printer().colorSlots - 1;
 const activeArt = () => (S.source === 'none' ? [] : S.art.slice(0, maxArt()));
 const spools = (): Spool[] => [S.body, ...activeArt()];
 const hexes = () => spools().map(spoolHex);
-const buildOpts = (pixelSize = S.pixelSize): BuildOptions => ({ ...DEFAULT_BUILD, artDepth: S.artDepth, pixelSize });
+const buildOpts = (pixelSize = S.pixelSize): BuildOptions => ({ ...DEFAULT_BUILD, artDepth: S.artDepth, pixelSize, shoulder: S.shoulder });
+const profile = () => buildProfile(S.params, S.artDepth, S.shoulder);
 const CLEAN = [
   { modePasses: 0, minIslandMm2: 0.2 },
   { modePasses: 1, minIslandMm2: 1.0 },
@@ -179,29 +197,28 @@ function compute(): void {
   const { grid, islands } = computeGrid(S.pixelSize);
   const pal = spools().length;
   const vm = volumeModel(S.params, grid, pal, buildOpts());
-  let settings = S.settings;
-  if (S.matchWeight && preset().id !== 'mini') {
-    const sol = infillForWeight(vm, spools(), hexes(), printer(), S.settings, S.targetWeight);
-    settings = { ...S.settings, infill: sol.infill };
+  const input: EstimateInput = {
+    params: S.params, shoulder: S.shoulder, model: vm, spools: spools(), hexes: hexes(), printer: printer(),
+    settings: S.settings, priceOverrides: S.priceOverrides,
+  };
+  if (S.matchWeight) {
+    const sol = infillForWeight(input, S.targetWeight, 0.05);
     S.settings.infill = Math.round(sol.infill * 100) / 100;
-  } else if (S.matchWeight) {
-    const sol = infillForWeight(vm, spools(), hexes(), printer(), S.settings, S.targetWeight, 0.1);
-    S.settings.infill = Math.round(sol.infill * 100) / 100;
-    settings = S.settings;
   }
-  const est = estimate(vm, spools(), hexes(), printer(), settings, S.priceOverrides);
+  const est = estimate({ ...input, settings: S.settings });
   const used = [...new Set(vm.parts.filter((p) => p.name !== 'Disc body').map((p) => p.colorIndex))];
   const checks = runChecks({
     params: S.params,
+    shoulder: S.shoulder,
     artDepth: S.artDepth,
     printer: printer(),
     spools: spools(),
     hexes: hexes(),
     usedColorIndices: used,
     est,
-    targetWeight: preset().targetWeight,
+    targetWeight: weightRange(),
     islandsRemoved: islands,
-    isMini: preset().id === 'mini',
+    isMini: isMini(),
   });
   R = { grid, islands, est, checks, used };
   drawPreviews();
@@ -248,8 +265,9 @@ function shade(hex: string, f: number): string {
 
 function drawPreviews(): void {
   const pal = hexes();
-  const D = S.params.diameter;
-  const flatR = D / 2 - S.params.shoulder;
+  const D = S.params.d;
+  const prof = profile();
+  const flatR = prof.flatRadius;
   const lc = R?.grid ? labelCanvas(R.grid, pal) : null;
   const gridMm = R?.grid ? R.grid.width * S.pixelSize : 0;
 
@@ -296,7 +314,6 @@ function drawPreviews(): void {
     }
   }
   if (p3d) {
-    const prof = buildProfile(S.params, S.artDepth);
     p3d.setBodyColor(pal[0]);
     p3d.setBody(prof.body, prof.flatRadius, S.artDepth, D);
     p3d.setArt(texCanvas);
@@ -406,7 +423,7 @@ function bindSeg(id: string, set: (v: string) => void): void {
 
 function swatchGroup(sel: Spool, onPick: (s: Spool) => void, root: HTMLElement, opts: { bodyOnly?: boolean } = {}): void {
   const fam = family();
-  const lines = FILAMENTS.filter((l) => l.family === fam && l.amsCompatible && (!opts.bodyOnly || true));
+  const lines = FILAMENTS.filter((l) => l.family === fam && (l.amsCompatible || (opts.bodyOnly && l.id === sel.lineId)));
   root.innerHTML = lines
     .map(
       (l) => `<div class="muted" style="margin:8px 0 4px">${esc(l.name)}${l.bodyRating <= 1 && opts.bodyOnly ? ' · accent only' : ''}</div>
@@ -422,11 +439,11 @@ function swatchGroup(sel: Spool, onPick: (s: Spool) => void, root: HTMLElement, 
 
 function sectionSvg(): string {
   const p = S.params;
-  const prof = buildProfile(p, S.artDepth);
+  const prof = profile();
   const oh = overhangReport(prof.body, S.artDepth);
-  const R0 = p.diameter / 2;
-  const x0 = R0 - Math.max(p.rimWidth, p.shoulder) - 14;
-  const w = R0 - x0 + 4, h = p.height + 6;
+  const R0 = p.d / 2;
+  const x0 = R0 - p.rw - 14;
+  const w = R0 - x0 + 4, h = p.h + 6;
   const W = 600, k = W / w, H = h * k;
   // Display top-up: SVG y grows downward like print z grows away from the top face.
   const tx = (r: number) => (r - x0) * k;
@@ -436,52 +453,77 @@ function sectionSvg(): string {
   const outerPts = prof.body.filter((q) => q[0] > 1e-9); // drop the two on-axis points
   const tp = prof.body[prof.body.length - 1][1];
   const bodyPath = toPath([[x0, S.artDepth], ...outerPts, [x0, tp]] as [number, number][]);
-  const ok = oh.worstDeg <= 45;
+  const src = sourcePrintProfile(p).filter((q) => q[0] > x0);
+  const ok = oh.worstDeg <= 45.5;
   return `<svg class="section-svg" viewBox="0 0 ${W} ${H.toFixed(0)}" xmlns="http://www.w3.org/2000/svg">
     <path d="${bodyPath} Z" fill="${spoolHex(S.body)}" stroke="#000" stroke-opacity=".5" stroke-width="1.2"/>
     <path d="${toPath(slab)} Z" fill="${hexes()[1] ?? spoolHex(S.body)}" stroke="#000" stroke-opacity=".4"/>
-    <text x="8" y="${(H - 8).toFixed(0)}" fill="#93a0b0" font-size="16">Rim cross-section · top up · overhang ${oh.worstDeg.toFixed(0)}° ${ok ? '✓ no supports' : '⚠ over 45°'}</text>
+    ${S.shoulder === 'chamfer' && prof.shoulderChange > 0.3 ? `<path d="${toPath(src)}" fill="none" stroke="#ff5a5a" stroke-width="1.6" stroke-dasharray="5 4"/>` : ''}
+    <text x="8" y="${(H - 8).toFixed(0)}" fill="#93a0b0" font-size="16">Cross-section · top up · overhang ${oh.worstDeg.toFixed(0)}° ${ok ? '✓ no supports' : '⚠ needs supports'}${S.shoulder === 'chamfer' && prof.shoulderChange > 0.3 ? ' · red = original mold' : ''}</text>
   </svg>`;
 }
 
+const CATS: [MoldCategory, string][] = [['putter', 'Putters'], ['midrange', 'Midranges'], ['fairway', 'Fairways'], ['distance', 'Distance'], ['mini', 'Mini']];
+let moldCat: MoldCategory = mold().category;
+const fmtF = (f: number[]) => f.map((v) => (Math.round(v * 2) / 2).toString()).join(' | ');
+
 function renderDisc(): void {
   const p = S.params;
+  const m = mold();
+  const est = flightEst(p);
+  const mini = isMini();
   panel.innerHTML = `
     <h2>Mold</h2>
-    <div class="cards" id="presets">${DISC_PRESETS.map((d) => `<button class="pick ${d.id === S.presetId ? 'on' : ''}" data-id="${d.id}"><b>${esc(d.name)}</b><span>${esc(d.blurb)}</span></button>`).join('')}</div>
+    ${seg('cat', CATS.map(([c, l]) => [c, l]), moldCat)}
+    <div class="cards" id="molds">${ALL_MOLDS.filter((x) => x.category === moldCat).map((d) => `<button class="pick ${d.id === S.moldId ? 'on' : ''}" data-id="${d.id}"><b>${esc(d.name)}</b><span>${esc(d.brand)}${d.flight.some((v) => v) ? ` · ${d.flight.join(' | ')}` : ''}<br>${esc(d.note)}</span></button>`).join('')}</div>
+    <div class="note">${m.source === 'pdga'
+      ? `Diameter, height, rim depth and rim thickness are this mold's PDGA-certified numbers. The cross-section is a parametric fit from <a href="https://github.com/RyanMarr/parametric-disc-golf" target="_blank" rel="noopener">parametric-disc-golf</a> (MIT, Ryan Marr), not the manufacturer's CAD.`
+      : 'Not a PDGA disc: a small, fast test print of the whole workflow.'}</div>
+    ${mini ? '' : `<div class="card"><div class="muted">Flight numbers (speed | glide | turn | fade)</div>
+      <div>Published: <b>${m.flight.join(' | ')}</b> · Estimated for this shape: <b>${fmtF(est)}</b></div>
+      <div class="note">Estimate from a fit on 28 molds (typical error ±0.6 speed, ±0.8 glide, ±0.75 turn, ±0.7 fade). Printed plastic flexes differently from molded plastic, so real flight will vary: test-throw it.</div></div>`}
     <h2>Printer</h2>
     <select id="printer">${PRINTERS.map((x) => `<option value="${x.id}" ${x.id === S.printerId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>
     <div class="note">${printer().colorSlots} filament slots (${esc(printer().amsName)}) · bed ${printer().bed.x}×${printer().bed.y} mm</div>
     <h2>Shape</h2>
     <div id="section">${sectionSvg()}</div>
-    ${slider('diameter', 'Diameter', p.diameter, 80, 240, 1, ' mm')}
-    ${slider('height', 'Height', p.height, 8, 26, 0.5, ' mm')}
-    ${slider('rimWidth', 'Rim width', p.rimWidth, 5, 24, 0.5, ' mm', 'Wider rim = more glide and speed, harder to throw.')}
-    ${slider('plateThickness', 'Flight plate', p.plateThickness, 1.2, 4, 0.1, ' mm')}
-    ${slider('noseHeight', 'Nose height (from top)', p.noseHeight, 4, 16, 0.5, ' mm', 'Lower nose = sharper, more overstable feel.')}
-    ${slider('shoulder', 'Shoulder width', p.shoulder, 2, 12, 0.5, ' mm')}
-    ${slider('innerLean', 'Inner rim lip', p.innerLean, -30, 20, 1, '°', 'Negative = grippy undercut lip (keep the overhang check green).')}
-    <div class="row" style="margin-top:12px"><button class="btn" id="resetShape">Reset to preset</button></div>
+    <label class="f">Top edge</label>
+    ${seg('shoulder', [['chamfer', 'Print-safe 45° (no supports)'], ['exact', 'Exact mold (needs supports)']], S.shoulder)}
+    <div class="note">Printing face-down, the mold's rounded top edge would hang in mid-air. The 45° shoulder fills it in (red dashes show the original); everything from the nose down is unchanged.</div>
+    ${slider('d', 'Diameter', p.d, mini ? 60 : 210, mini ? 120 : 250, 1, ' mm', mini ? '' : 'PDGA: 210-300 mm. Your bed limits the maximum.')}
+    ${slider('h', 'Height', p.h, mini ? 6 : 12, mini ? 16 : 24, 0.5, ' mm')}
+    ${slider('rd', 'Rim depth', p.rd, mini ? 4 : 10, mini ? 12 : 20, 0.5, ' mm', mini ? '' : 'PDGA: 5-12% of diameter and at least 11 mm.')}
+    ${slider('rw', 'Rim thickness', p.rw, mini ? 4 : 8, mini ? 12 : 26, 0.5, ' mm', 'The biggest driver of speed: about +1.3 mm per speed number.')}
+    ${slider('pt', 'Flight plate', p.pt, 1.2, mini ? 3 : 5, 0.1, ' mm')}
+    <details><summary class="muted">Advanced shape (nose, wing, bead)</summary>
+      ${slider('nh', 'Nose height', p.nh, 0.2, 0.85, 0.01, '', 'Parting line as a fraction of height. Higher = more fade.')}
+      ${slider('ns', 'Nose sharpness', p.ns, 0, 1, 0.01, '')}
+      ${slider('ws', 'Wing shape', p.ws, -1, 1, 0.05, '', 'Concave (−) to convex (+).')}
+      ${slider('bd', 'Bead', p.bd, 0, 2, 0.1, ' mm', '0 = beadless.')}
+    </details>
+    <div class="row" style="margin-top:12px"><button class="btn" id="resetShape">Reset to ${esc(m.name)}</button></div>
     <h2>Name</h2>
     <input type="text" id="name" value="${esc(S.name)}" maxlength="40" />
   `;
-  panel.querySelectorAll<HTMLButtonElement>('#presets .pick').forEach((b) => (b.onclick = () => {
-    const d = DISC_PRESETS.find((x) => x.id === b.dataset.id)!;
-    S.presetId = d.id;
+  bindSeg('cat', (v) => { moldCat = v as MoldCategory; renderDisc(); });
+  panel.querySelectorAll<HTMLButtonElement>('#molds .pick').forEach((b) => (b.onclick = () => {
+    const d = getMold(b.dataset.id!);
+    S.moldId = d.id;
     S.params = { ...d.params };
-    S.targetWeight = Math.round((d.targetWeight[0] + d.targetWeight[1]) / 2);
-    if (d.id !== 'mini' && S.printerId === 'a1mini') { S.printerId = 'a1'; toast('Switched to the A1: full-size discs need a 256 mm bed.'); }
+    S.targetWeight = defaultTarget(d.id);
+    if (d.category !== 'mini' && S.printerId === 'a1mini') { S.printerId = 'a1'; toast('Switched to the A1: full-size discs need a 256 mm bed.'); }
     renderDisc();
     schedule(0);
   }));
   $<HTMLSelectElement>('#printer').onchange = (e) => { S.printerId = (e.target as HTMLSelectElement).value; renderDisc(); schedule(0); };
-  for (const key of ['diameter', 'height', 'rimWidth', 'plateThickness', 'noseHeight', 'shoulder', 'innerLean'] as const) {
-    bindSlider(key, key === 'innerLean' ? '°' : ' mm', (v) => {
+  bindSeg('shoulder', (v) => { S.shoulder = v as ShoulderMode; $('#section').innerHTML = sectionSvg(); schedule(0); });
+  for (const key of ['d', 'h', 'rd', 'rw', 'pt', 'nh', 'ns', 'ws', 'bd'] as const) {
+    bindSlider(key, ['nh', 'ns', 'ws'].includes(key) ? '' : ' mm', (v) => {
       S.params[key] = v;
       $('#section').innerHTML = sectionSvg();
     }, 80);
   }
-  $('#resetShape').onclick = () => { S.params = { ...preset().params }; renderDisc(); schedule(0); };
+  $('#resetShape').onclick = () => { S.params = { ...mold().params }; renderDisc(); schedule(0); };
   $<HTMLInputElement>('#name').oninput = (e) => { S.name = (e.target as HTMLInputElement).value; save(); };
 }
 
@@ -629,8 +671,8 @@ async function doGenerate(): Promise<void> {
   const pxPerCircle = () => {
     const rect = view2d.getBoundingClientRect();
     const size = Math.min(rect.width, rect.height) - 24;
-    const flatR = S.params.diameter / 2 - S.params.shoulder;
-    return (size * (2 * (flatR - DEFAULT_BUILD.artMargin))) / (S.params.diameter + 16);
+    const flatR = profile().flatRadius;
+    return (size * (2 * (flatR - DEFAULT_BUILD.artMargin))) / (S.params.d + 16);
   };
   const active = () => view === '2d' && S.source === 'image' && !!image;
   view2d.addEventListener('pointerdown', (e) => { if (!active()) return; view2d.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch0 = Math.hypot(a.x - b.x, a.y - b.y); zoom0 = S.crop.zoom; } });
@@ -691,6 +733,7 @@ function autoColors(rerender = true): void {
     const avg = ringHexes.reduce((a, c) => [a[0] + c[0], a[1] + c[1], a[2] + c[2]], [0, 0, 0]).map((v) => v / ringHexes.length);
     const hex = '#' + avg.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
     const bodyCands = cands.filter((s) => getFilament(s.lineId).bodyRating >= 3);
+    if (!bodyCands.length) bodyCands.push(...cands);
     let best = bodyCands[0], bd = Infinity;
     for (const s of bodyCands) { const d = labDist2(hexToLab(hex), hexToLab(spoolHex(s))); if (d < bd) { bd = d; best = s; } }
     if (best) S.body = best;
@@ -704,7 +747,7 @@ function renderColors(): void {
   const art = S.art.slice(0, maxArt());
   panel.innerHTML = `
     <h2>Material</h2>
-    <select id="bodyLine">${FILAMENTS.filter((l) => l.amsCompatible && l.bodyRating >= 2).map((l) => `<option value="${l.id}" ${l.id === S.body.lineId ? 'selected' : ''}>${esc(l.name)} ${'★'.repeat(l.bodyRating)}</option>`).join('')}</select>
+    <select id="bodyLine">${FILAMENTS.map((l) => `<option value="${l.id}" ${l.id === S.body.lineId ? 'selected' : ''}>${esc(l.name)} ${'★'.repeat(l.bodyRating)}${l.amsCompatible ? '' : ' (single color)'}</option>`).join('')}</select>
     <div class="note">${esc(getFilament(S.body.lineId).notes)}</div>
     <h2>AMS slots</h2>
     <div class="card slot"><div class="num">1</div><div><div class="name"><span class="dot" style="background:${spoolHex(S.body)}"></span>Disc body: ${esc(spoolLabel(S.body))}</div>
@@ -719,11 +762,11 @@ function renderColors(): void {
     <div class="note">${printer().amsName} holds ${printer().colorSlots} spools, so up to ${maxArt()} art colors. Every color must be the same material family so the art fuses to the disc.</div>
     <h2>Print detail</h2>
     <label class="f">Art depth</label>
-    ${seg('depth', [['0.4', '0.4 mm · 2 layers'], ['0.6', '0.6 mm · 3'], ['0.8', '0.8 mm · 4']], String(S.artDepth))}
-    <div class="note">Deeper = more opaque colors, more color changes.</div>
+    ${seg('depth', [['0.4', '0.4 mm · 2'], ['0.6', '0.6 mm · 3'], ['0.8', '0.8 mm · 4'], ['1', '1.0 mm · 5']], String(S.artDepth))}
+    <div class="note">Layers of art. Deeper = more opaque colors (use 0.8-1.0 mm for light art on a dark disc), but more color changes.</div>
     <label class="f">Resolution</label>
     ${seg('px', [['0.5', 'Bold 0.5 mm'], ['0.4', 'Standard 0.4'], ['0.3', 'Fine 0.3']], String(S.pixelSize))}
-    ${slider('clean', 'Speck cleanup', S.cleanLevel, 0, 3, 1, '', 'Merges details too small for a 0.4 mm nozzle to print cleanly.')}
+    ${slider('clean', 'Speck cleanup', S.cleanLevel, 0, 3, 1, '', 'Merges details too small for a 0.4 mm nozzle to print cleanly (aim for features of 0.8 mm or more).')}
   `;
   swatchGroup(S.body, (s) => { S.body = s; renderColors(); schedule(0); }, $('#sw-body'), { bodyOnly: true });
   art.forEach((sp, i) => swatchGroup(sp, (s) => { S.art[i] = s; renderColors(); schedule(0); }, $('#sw-' + i)));
@@ -733,6 +776,10 @@ function renderColors(): void {
     const famChanged = line.family !== family();
     S.body = nearestInLine(line.id, oldHex);
     if (famChanged) S.art = S.art.map((s) => nearestSpool(spoolHex(s), line.family));
+    if (!line.amsCompatible && S.source !== 'none') {
+      S.source = 'none';
+      toast(`${line.name} feeds from the external spool, so the disc is single-color. Art turned off.`, 4500);
+    }
     renderColors();
     schedule(0);
   };
@@ -780,8 +827,9 @@ function updateColorStats(): void {
 function guideInput(): GuideInput {
   return {
     title: S.name,
-    presetName: preset().name,
+    presetName: `${mold().brand} ${mold().name}`,
     params: S.params,
+    shoulder: S.shoulder,
     artDepth: S.artDepth,
     printer: printer(),
     spools: spools(),
@@ -796,20 +844,23 @@ function renderPrint(): void {
   if (!R) return;
   const e = R.est;
   const fails = R.checks.filter((c) => c.level === 'fail').length;
-  const p = preset();
+  const wr = weightRange();
   const icon = { pass: '✓', warn: '!', fail: '✕', info: 'i' } as const;
   panel.innerHTML = `
     <h2>Estimate</h2>
     <div class="kpis">
-      <div class="kpi"><div class="l">Disc weight</div><div class="n">${e.discGrams.toFixed(0)} g</div><div class="s">${p.targetWeight[0]}-${p.targetWeight[1]} g typical</div></div>
+      <div class="kpi"><div class="l">Disc weight</div><div class="n">${e.discGrams.toFixed(0)} g</div><div class="s">${isMini() ? 'mini' : `PDGA max ${mold().maxWeight.toFixed(0)} g`}</div></div>
       <div class="kpi"><div class="l">Filament cost</div><div class="n">$${e.totalCost.toFixed(2)}</div><div class="s">${e.totalGrams.toFixed(0)} g incl. ${e.wasteGrams.toFixed(1)} g purge</div></div>
       <div class="kpi"><div class="l">Print time</div><div class="n">${formatDuration(e.printSeconds)}</div><div class="s">${printer().name.split(' (')[0]}</div></div>
       <div class="kpi"><div class="l">Color changes</div><div class="n">${e.colorChanges}</div><div class="s">${e.artLayers} art layers</div></div>
     </div>
     <h2>Weight &amp; strength</h2>
     <label class="f"><input type="checkbox" id="mw" ${S.matchWeight ? 'checked' : ''}/> Tune infill to hit a target weight</label>
-    ${S.matchWeight ? slider('tw', 'Target weight', S.targetWeight, p.id === 'mini' ? 10 : 140, p.id === 'mini' ? 40 : 185, 1, ' g') : slider('inf', 'Infill', Math.round(S.settings.infill * 100), 10, 100, 5, '%')}
-    <div class="note">Infill: <b>${Math.round(S.settings.infill * 100)}%</b> gyroid. Walls and top/bottom shells stay solid, so the flight plate and rim edge are full-strength.</div>
+    ${S.matchWeight ? slider('tw', 'Target weight', S.targetWeight, wr[0], wr[1], 1, ' g', isMini() ? '' : 'Printed discs people throw are typically 150-181 g.') : slider('inf', 'Infill', Math.round(S.settings.infill * 100), 5, 100, 5, '%')}
+    <div class="note">Infill: <b>${Math.round(S.settings.infill * 100)}%</b> ${S.settings.pattern}. Walls and top/bottom shells stay solid, so the flight plate and rim edge are full-strength.</div>
+    <label class="f">Infill pattern</label>
+    ${seg('pat', [['gyroid', 'Gyroid'], ['grid', 'Grid (faster)']], S.settings.pattern)}
+    ${slider('walls', 'Wall loops', S.settings.walls, 2, 6, 1, '', 'Disc printers use 2-4. More walls = stiffer rim, heavier.')}
     <h2>Filament per slot</h2>
     <table class="t"><tr><th>Slot</th><th>Filament</th><th class="r">g</th><th class="r">$</th></tr>
       ${e.usage.map((u, i) => `<tr><td>${i + 1}</td><td><span class="dot" style="background:${u.hex}"></span>${esc(u.label)}</td><td class="r">${u.grams.toFixed(1)}</td><td class="r">${u.cost.toFixed(2)}</td></tr>`).join('')}
@@ -832,18 +883,20 @@ function renderPrint(): void {
     </div>
     <h2>Bambu Studio settings</h2>
     <table class="t">${printSettingsTable(guideInput()).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table>
-    <p class="note">Prints top-face-down on the textured plate: the art is the first ${e.artLayers} layers, the rim grows upward, no supports. Estimates are planning numbers; trust Bambu Studio's slice preview for the final time and grams.</p>
+    <p class="note">Prints top-face-down: the art is the first ${e.artLayers} layers, the rim grows upward. Weight and time come from a model fitted to slicer output (typically within ±5% weight, ±15% time); Bambu Studio's slice preview is the final word, and a scale is the real one.</p>
   `;
   const mw = $<HTMLInputElement>('#mw');
   mw.onchange = () => { S.matchWeight = mw.checked; compute(); renderPrint(); };
   bindSlider('tw', ' g', (v) => (S.targetWeight = v), 60);
   bindSlider('inf', '%', (v) => (S.settings.infill = v / 100), 60);
+  bindSeg('pat', (v) => { S.settings.pattern = v as InfillPattern; compute(); renderPrint(); });
+  bindSlider('walls', '', (v) => (S.settings.walls = v), 60);
   panel.querySelectorAll<HTMLInputElement>('[data-price]').forEach((el) => (el.onchange = () => { S.priceOverrides[el.dataset.price!] = parseFloat(el.value) || 0; schedule(0); }));
   $('#x3mf').onclick = () => withBusy('Building print files…', export3mf);
   $('#xstl').onclick = () => withBusy('Building STLs…', exportStl);
   $('#xguide').onclick = () => download(`${fileSafe(S.name)}_print_guide.md`, guideMarkdown(guideInput()), 'text/markdown');
   $('#xpng').onclick = () => view2d.toBlob((b) => b && b.arrayBuffer().then((buf) => download(`${fileSafe(S.name)}.png`, new Uint8Array(buf), 'image/png')));
-  $('#xproj').onclick = () => download(`${fileSafe(S.name)}.disc.json`, JSON.stringify({ app: 'disc-golf-designer', version: 2, state: S }, null, 2), 'application/json');
+  $('#xproj').onclick = () => download(`${fileSafe(S.name)}.disc.json`, JSON.stringify({ app: 'disc-golf-designer', version: 3, state: S }, null, 2), 'application/json');
   const of = $<HTMLInputElement>('#openfile');
   $('#xopen').onclick = () => of.click();
   of.onchange = async () => {
@@ -851,7 +904,9 @@ function renderPrint(): void {
     if (!f) return;
     try {
       const j = JSON.parse(await f.text());
-      S = { ...defaultState(), ...(j.state ?? j) };
+      const st = j.state ?? j;
+      if (!st.moldId) throw new Error('old format');
+      S = { ...defaultState(), ...st, settings: { ...DEFAULT_SETTINGS, ...st.settings } };
       image = S.imageUrl ? await loadImage(S.imageUrl) : null;
       toast('Design loaded.');
       setTab('disc');
@@ -891,7 +946,7 @@ async function export3mf(): Promise<void> {
     slotForColor: spools().map((_, i) => i + 1),
     bedCenter: [bed.x / 2, bed.y / 2],
     thumbnailPng: thumb,
-    description: `${preset().name}. Slots: ${spools().map((s, i) => `${i + 1}=${spoolLabel(s)}`).join(', ')}. Print top-face-down, no supports.`,
+    description: `${mold().brand} ${mold().name} (${S.shoulder === 'chamfer' ? 'print-safe shoulder' : 'exact mold, needs supports'}). Slots: ${spools().map((s, i) => `${i + 1}=${spoolLabel(s)}`).join(', ')}. Print top-face-down, no supports.`,
   });
   download(`${fileSafe(S.name)}.3mf`, zip, 'model/3mf');
   toast(`Exported ${model.parts.length} parts. Open it in Bambu Studio.`);

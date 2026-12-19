@@ -5,7 +5,8 @@
 
 import { tracePolygons, type Ring } from './contours';
 import { extrudeInto, revolve, type Mesh, type Polygon2 } from './mesh';
-import { buildProfile, revolvedVolume, type DiscParams } from './profile';
+import type { MoldParams } from './molds';
+import { buildProfile, revolvedVolume, type ShoulderMode } from './profile';
 import type { LabelGrid } from './quantize';
 
 export interface DiscPart {
@@ -30,13 +31,14 @@ export interface BuildOptions {
   pixelSize: number; // mm per art pixel
   segments: number; // revolve resolution (also the art slab's outer circle)
   artMargin: number; // mm of plain body color between the art and the flat top's edge
+  shoulder: ShoulderMode; // 'chamfer' = print-safe 45° top edge, 'exact' = source mold (needs supports)
 }
 
-export const DEFAULT_BUILD: BuildOptions = { artDepth: 0.6, pixelSize: 0.4, segments: 256, artMargin: 2 };
+export const DEFAULT_BUILD: BuildOptions = { artDepth: 0.6, pixelSize: 0.4, segments: 256, artMargin: 2, shoulder: 'chamfer' };
 
 /** Art pixel grid size for a disc (square, centered, covers the art circle). */
-export function artGridSize(params: DiscParams, opts: BuildOptions): { n: number; artRadius: number } {
-  const flatRadius = params.diameter / 2 - params.shoulder;
+export function artGridSize(params: MoldParams, opts: BuildOptions): { n: number; artRadius: number } {
+  const flatRadius = buildProfile(params, opts.artDepth, opts.shoulder).flatRadius;
   const artRadius = flatRadius - opts.artMargin;
   // +4: a 2-pixel body-colored border keeps the background one connected ring.
   const n = Math.ceil((2 * artRadius) / opts.pixelSize) + 4;
@@ -71,13 +73,13 @@ function polyArea(p: Polygon2): number {
 }
 
 export function buildDisc(
-  params: DiscParams,
+  params: MoldParams,
   grid: LabelGrid | null,
   paletteSize: number,
   opts: BuildOptions = DEFAULT_BUILD,
   colorNames: string[] = [],
 ): DiscModel {
-  const prof = buildProfile(params, opts.artDepth);
+  const prof = buildProfile(params, opts.artDepth, opts.shoulder);
   const body = revolve(prof.body, opts.segments);
   const bodyVolume = revolvedVolume(prof.body);
   const parts: DiscPart[] = [{ name: 'Disc body', colorIndex: 0, mesh: body, volume: bodyVolume }];
@@ -129,12 +131,12 @@ export function buildDisc(
  * counts. Used for live estimates while the user edits.
  */
 export function volumeModel(
-  params: DiscParams,
+  params: MoldParams,
   grid: LabelGrid | null,
   paletteSize: number,
   opts: BuildOptions = DEFAULT_BUILD,
 ): DiscModel {
-  const prof = buildProfile(params, opts.artDepth);
+  const prof = buildProfile(params, opts.artDepth, opts.shoulder);
   const bodyVolume = revolvedVolume(prof.body);
   const { artRadius } = artGridSize(params, opts);
   const slabArea = Math.PI * prof.flatRadius ** 2;

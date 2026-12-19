@@ -1,178 +1,107 @@
-// Parametric disc cross-section in PRINT coordinates.
+// Printable disc cross-section in PRINT coordinates (z' = 0 is the build plate =
+// the disc's top face; z' grows toward the rim bottom).
 //
-// The disc prints upside-down: the top face (with the art) lies flat on the build
-// plate at z = 0, and the rim grows upward. This orientation is what makes the
-// design manufacturable:
-//   * the flat top gives a perfect, plate-textured art surface,
-//   * multi-color art lives only in the first few layers (like MakerWorld coasters),
-//   * the cavity opens upward, so the rim and flight plate need NO supports as long
-//     as the shoulder (top edge -> nose) stays within 45° of vertical.
-//
-// The profile is a closed polygon in (r, z), revolved around the z axis.
+// Geometry comes from the PDGA-verified mold models in molds.ts (ported from
+// RyanMarr/parametric-disc-golf, flat-top mode). Two print-driven changes are applied
+// and reported to the user:
+//   1. Flat top (as in the source's flat_top mode): the dome is filled so the art
+//      face lies flat on the plate.
+//   2. 45° shoulder: the source's flat-top shoulder leaves the top edge horizontally,
+//      which steps 0.4-1.4 mm per 0.2 mm layer near the plate (unprintable without
+//      supports). The top edge is replaced by a 45° chamfer that meets the original
+//      profile at or above the nose; everything below that (nose, wing, bead, rim
+//      depth, inner wall, plate underside) is the original mold.
 
-export interface DiscParams {
-  diameter: number; // outer diameter, mm
-  height: number; // total height, mm
-  rimWidth: number; // radial width of the rim at the foot, mm
-  plateThickness: number; // flight plate thickness, mm
-  noseHeight: number; // distance from the top face to the nose (widest point), mm
-  shoulder: number; // radial distance from the flat top's edge to the nose, mm
-  footRound: number; // rounding radius at the rim foot, mm
-  innerLean: number; // degrees. >0: inner rim wall leans out going up (print-safe); <0: lip/undercut
-  plateFillet: number; // fillet between flight plate and inner rim wall, mm
+import { moldProfile, type MoldParams } from './molds';
+
+export type Pt = [number, number]; // [r, z']
+
+/** 'chamfer': print-safe 45° top edge (default). 'exact': the source mold, which needs supports. */
+export type ShoulderMode = 'chamfer' | 'exact';
+
+export interface ProfileGeometry {
+  /** Full solid cross-section, closed, CCW, starting at the top center (0, 0). */
+  solid: Pt[];
+  /** Body polygon: the solid above the art slab (z' >= artDepth), CCW. */
+  body: Pt[];
+  /** Radius of the solid at mid-slab height: the art slab's outer radius. */
+  flatRadius: number;
+  /** Radius of the flat top face on the plate. */
+  topRadius: number;
+  artDepth: number;
+  /** Max radial change (mm) the 45° shoulder made vs. the source mold. */
+  shoulderChange: number;
 }
 
-export interface DiscPreset {
-  id: string;
-  name: string;
-  blurb: string;
-  params: DiscParams;
-  targetWeight: [number, number]; // grams, typical range for the class
+/** Source profile converted to print coordinates (no printability changes). */
+export function sourcePrintProfile(p: MoldParams, n = 48): Pt[] {
+  return moldProfile(p, n).map(([r, z]) => [Math.max(0, r), p.h - z] as Pt);
 }
 
-export const DISC_PRESETS: DiscPreset[] = [
-  {
-    id: 'putter',
-    name: 'Putter (flat top, beadless)',
-    blurb: 'Deep, blunt-nosed, straight flier. The most forgiving shape to print and throw.',
-    params: {
-      diameter: 212,
-      height: 19.5,
-      rimWidth: 10,
-      plateThickness: 2.4,
-      noseHeight: 11,
-      shoulder: 7,
-      footRound: 2.5,
-      innerLean: -8,
-      plateFillet: 2.5,
-    },
-    targetWeight: [160, 175],
-  },
-  {
-    id: 'midrange',
-    name: 'Midrange',
-    blurb: 'Shallower with a moderate nose. Straight-to-stable mid-range flights.',
-    params: {
-      diameter: 216,
-      height: 18,
-      rimWidth: 12,
-      plateThickness: 2.0,
-      noseHeight: 9,
-      shoulder: 6,
-      footRound: 2.2,
-      innerLean: -10,
-      plateFillet: 2.5,
-    },
-    targetWeight: [160, 178],
-  },
-  {
-    id: 'fairway',
-    name: 'Fairway driver',
-    blurb: 'Wider rim and lower nose. Needs more arm speed; print solid for weight.',
-    params: {
-      diameter: 211,
-      height: 15,
-      rimWidth: 16,
-      plateThickness: 1.8,
-      noseHeight: 7.5,
-      shoulder: 5,
-      footRound: 2.0,
-      innerLean: -12,
-      plateFillet: 2.0,
-    },
-    targetWeight: [160, 175],
-  },
-  {
-    id: 'mini',
-    name: 'Mini marker disc',
-    blurb: 'Lie marker / keychain-size disc. Fits the A1 mini; quick multicolor test print.',
-    params: {
-      diameter: 90,
-      height: 11,
-      rimWidth: 7,
-      plateThickness: 1.8,
-      noseHeight: 6,
-      shoulder: 3.5,
-      footRound: 1.5,
-      innerLean: -5,
-      plateFillet: 1.2,
-    },
-    targetWeight: [15, 30],
-  },
-];
+function interpR(seg: Pt[], z: number): number {
+  for (let i = 0; i < seg.length - 1; i++) {
+    const [r1, z1] = seg[i], [r2, z2] = seg[i + 1];
+    if ((z1 - z) * (z2 - z) <= 0 && z1 !== z2) return r1 + ((r2 - r1) * (z - z1)) / (z2 - z1);
+  }
+  return seg[seg.length - 1][0];
+}
 
-export type Pt = [number, number]; // [r, z]
+/** Apply the 45° shoulder. Returns the closed solid polygon and the change made. */
+export function printSafeSolid(p: MoldParams): { solid: Pt[]; topRadius: number; change: number } {
+  const src = sourcePrintProfile(p, 64);
+  let iNose = 0;
+  for (let i = 0; i < src.length; i++) if (src[i][0] > src[iNose][0]) iNose = i;
+  let iEdge = 0; // last point on the flat top (z' = 0)
+  for (let i = 0; i < iNose; i++) if (src[i][1] < 1e-9) iEdge = i;
+  const shoulder = src.slice(iEdge, iNose + 1);
+  const zN = src[iNose][1];
+  // Backward pass: the smallest profile that contains the source shoulder and never
+  // grows outward faster than 45° (dr/dz' <= 1). Purely additive: it only widens
+  // the top edge, so the nose and everything below it are unchanged.
+  const steps = Math.max(8, Math.ceil(zN / 0.1));
+  const dz = zN / steps;
+  const rs: number[] = [];
+  for (let k = 0; k <= steps; k++) rs.push(interpR(shoulder, k * dz));
+  const out: Pt[] = rs.map((r, k) => [r, k * dz] as Pt);
+  for (let k = steps - 1; k >= 0; k--) out[k][0] = Math.max(rs[k], out[k + 1][0] - dz);
+  let change = 0;
+  for (let k = 0; k <= steps; k++) change = Math.max(change, out[k][0] - rs[k]);
+  const rTop = out[0][0];
+  const solid: Pt[] = [[0, 0], ...out, ...src.slice(iNose + 1, -1), [0, src[src.length - 1][1]]];
+  return { solid: dedupe(solid), topRadius: rTop, change };
+}
 
-function cubic(p0: Pt, p1: Pt, p2: Pt, p3: Pt, n: number, includeStart: boolean): Pt[] {
+/** Clip a polygon to z' >= c (Sutherland-Hodgman against one half-plane). */
+function clipAbove(poly: Pt[], c: number): Pt[] {
   const out: Pt[] = [];
-  for (let i = includeStart ? 0 : 1; i <= n; i++) {
-    const t = i / n;
-    const u = 1 - t;
-    const a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
-    out.push([
-      a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0],
-      a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1],
-    ]);
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    const ain = a[1] >= c, bin = b[1] >= c;
+    if (ain) out.push(a);
+    if (ain !== bin) {
+      const t = (c - a[1]) / (b[1] - a[1]);
+      out.push([a[0] + t * (b[0] - a[0]), c]);
+    }
   }
   return out;
 }
 
-export interface ProfileGeometry {
-  /** Closed body polygon (z >= artDepth), counter-clockwise in (r, z). */
-  body: Pt[];
-  /** Radius of the flat top face = radius of the art slab. */
-  flatRadius: number;
-  artDepth: number;
+function exactSolid(p: MoldParams): { solid: Pt[]; topRadius: number; change: number } {
+  const src = sourcePrintProfile(p, 64);
+  let iEdge = 0;
+  for (let i = 0; i < src.length && src[i][1] < 1e-9; i++) iEdge = i;
+  const solid = dedupe([...src.slice(0, -1), [0, src[src.length - 1][1]]]);
+  return { solid, topRadius: src[iEdge][0], change: 0 };
 }
 
-/**
- * Build the body cross-section. The art slab occupies 0 <= z <= artDepth, r <= flatRadius,
- * and the body starts on top of it.
- */
-export function buildProfile(p: DiscParams, artDepth: number, seg = 10): ProfileGeometry {
-  const R = p.diameter / 2;
-  const Rf = R - p.shoulder;
-  const a = artDepth;
-  const H = p.height;
-  const zn = Math.max(p.noseHeight, a + 0.5);
-  const tp = Math.max(p.plateThickness, a + 0.4);
-  const RiFoot = R - p.rimWidth;
-  const fr = Math.min(p.footRound, p.rimWidth / 3, (H - zn) / 2);
-  const RoFoot = R - Math.min(1.5, p.rimWidth * 0.12);
-  const lean = (p.innerLean * Math.PI) / 180;
-  const innerZTop = H - fr; // where the inner wall meets the foot rounding
-  const innerZBot = tp + p.plateFillet;
-  // Inner wall radius at the plate: positive lean -> wall leans outward going up.
-  const Rpl = RiFoot - (innerZTop - innerZBot) * Math.tan(lean);
-
-  const pts: Pt[] = [];
-  pts.push([0, a]);
-  pts.push([Rf, a]);
-
-  // Shoulder: vertical tangent at the flat-top edge, 45° tangent arriving at the nose.
-  const rise = zn - a;
-  const m = 0.3 * p.shoulder;
-  const k = Math.max(0, 0.25 * (rise - p.shoulder));
-  pts.push(...cubic([Rf, a], [Rf, a + k], [R - m, zn - m], [R, zn], seg, false));
-
-  // Nose -> rounded foot (outer wall above the nose leans inward: always print-safe).
-  const up = H - zn;
-  pts.push(
-    ...cubic([R, zn], [R, zn + 0.45 * up], [RoFoot + fr, H], [RoFoot, H], seg, false),
-  );
-
-  // Flat foot, then rounded inner edge.
-  pts.push([RiFoot + fr, H]);
-  pts.push(...cubic([RiFoot + fr, H], [RiFoot, H], [RiFoot, H], [RiFoot, innerZTop], 6, false));
-
-  // Inner wall down to the plate fillet.
-  pts.push([Rpl, innerZBot]);
-  const f = p.plateFillet;
-  pts.push(...cubic([Rpl, innerZBot], [Rpl, tp], [Rpl, tp], [Rpl - f, tp], 6, false));
-
-  pts.push([0, tp]);
-
-  return { body: dedupe(pts), flatRadius: Rf, artDepth: a };
+export function buildProfile(p: MoldParams, artDepth: number, mode: ShoulderMode = 'chamfer'): ProfileGeometry {
+  const { solid, topRadius, change } = mode === 'exact' ? exactSolid(p) : printSafeSolid(p);
+  let body = dedupe(clipAbove(solid, artDepth));
+  if (signedArea(body) < 0) body = body.reverse();
+  let iNose = 0;
+  for (let i = 0; i < solid.length; i++) if (solid[i][0] > solid[iNose][0]) iNose = i;
+  const flatRadius = interpR(solid.slice(1, iNose + 1), artDepth / 2);
+  return { solid, body, flatRadius, topRadius, artDepth, shoulderChange: change };
 }
 
 function dedupe(pts: Pt[]): Pt[] {
@@ -181,6 +110,7 @@ function dedupe(pts: Pt[]): Pt[] {
     const last = out[out.length - 1];
     if (!last || Math.hypot(q[0] - last[0], q[1] - last[1]) > 1e-6) out.push(q);
   }
+  if (out.length > 1 && Math.hypot(out[0][0] - out[out.length - 1][0], out[0][1] - out[out.length - 1][1]) < 1e-6) out.pop();
   return out;
 }
 
@@ -207,15 +137,14 @@ export function revolvedVolume(poly: Pt[]): number {
 }
 
 export interface OverhangReport {
-  /** Worst overhang, degrees from vertical, over downward-facing surfaces (0 = vertical wall). */
-  worstDeg: number;
+  worstDeg: number; // from vertical; > 45 needs supports
   worstAt: Pt | null;
 }
 
 /**
- * Overhang analysis in print orientation. A surface overhangs when its outward normal
- * points downward (-z). The angle is measured from vertical: > 45° needs supports.
- * Faces resting on the build plate or on the art slab (z <= supportedBelowZ) are excluded.
+ * Overhang analysis in print orientation: a surface overhangs when its outward
+ * normal points down (-z'). Faces resting on the plate or slab (z' <= supportedBelowZ)
+ * are excluded.
  */
 export function overhangReport(poly: Pt[], supportedBelowZ = 0): OverhangReport {
   const ccw = signedArea(poly) > 0;
@@ -228,12 +157,11 @@ export function overhangReport(poly: Pt[], supportedBelowZ = 0): OverhangReport 
     const dz = q[1] - p[1];
     const len = Math.hypot(dr, dz);
     if (len < 1e-9) continue;
-    if (p[0] < 1e-9 && q[0] < 1e-9) continue; // on the axis
-    // Outward normal for CCW polygon is (dz, -dr) / len.
+    if (p[0] < 1e-9 && q[0] < 1e-9) continue;
     let nz = -dr / len;
     if (!ccw) nz = -nz;
-    if (nz >= -1e-9) continue; // faces up or sideways
-    if (Math.max(p[1], q[1]) <= supportedBelowZ + 1e-6) continue; // on the bed / on the art slab
+    if (nz >= -1e-9) continue;
+    if (Math.max(p[1], q[1]) <= supportedBelowZ + 1e-6) continue;
     const fromVertical = (Math.asin(Math.min(1, -nz)) * 180) / Math.PI;
     if (fromVertical > worst) {
       worst = fromVertical;
@@ -241,9 +169,4 @@ export function overhangReport(poly: Pt[], supportedBelowZ = 0): OverhangReport 
     }
   }
   return { worstDeg: worst, worstAt };
-}
-
-/** Rim depth (normal orientation): from the plate underside to the foot. */
-export function rimDepth(p: DiscParams): number {
-  return p.height - p.plateThickness;
 }
