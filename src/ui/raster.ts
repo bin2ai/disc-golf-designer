@@ -50,15 +50,18 @@ export interface TextArt {
 
 export const DEFAULT_TEXT: TextArt = { main: 'ACE', top: 'DISC GOLF DESIGNER', bottom: '★ 2026 ★', ring: true, font: 'Impact, Haettenschweiler, "Arial Black", sans-serif' };
 
-function arcText(g: CanvasRenderingContext2D, text: string, cx: number, cy: number, r: number, size: number, top: boolean, font: string): void {
+/** Draw `text` along a circle of radius r, centered on angle `mid` (canvas radians).
+ * Upper half reads clockwise; lower half reads counter-clockwise so it stays upright. */
+function arcTextAt(g: CanvasRenderingContext2D, text: string, cx: number, cy: number, r: number, size: number, mid: number, font: string, spacing = 1.08): void {
   if (!text) return;
+  const top = Math.sin(mid) <= 0;
   g.font = `bold ${size}px ${font}`;
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   const chars = [...text];
-  const widths = chars.map((ch) => g.measureText(ch).width * 1.08);
+  const widths = chars.map((ch) => g.measureText(ch).width * spacing);
   const total = widths.reduce((a, b) => a + b, 0);
-  let ang = (top ? -Math.PI / 2 : Math.PI / 2) + (top ? -1 : 1) * (total / r) / 2;
+  let ang = mid + (top ? -1 : 1) * (total / r) / 2;
   for (let i = 0; i < chars.length; i++) {
     const a = ang + (top ? 1 : -1) * (widths[i] / r) / 2;
     g.save();
@@ -68,6 +71,33 @@ function arcText(g: CanvasRenderingContext2D, text: string, cx: number, cy: numb
     g.restore();
     ang += (top ? 1 : -1) * (widths[i] / r);
   }
+}
+
+function arcText(g: CanvasRenderingContext2D, text: string, cx: number, cy: number, r: number, size: number, top: boolean, font: string): void {
+  arcTextAt(g, text, cx, cy, r, size, top ? -Math.PI / 2 : Math.PI / 2, font);
+}
+
+export const RIM_FONT = '"Arial Black", "Helvetica Neue", Arial, "DejaVu Sans", sans-serif';
+const RIM_SPACING = 1.14; // a little extra tracking keeps small letters from merging
+
+/** Angle (radians) that `text` spans on a circle of radius r at font size `size`. */
+export function arcTextSpan(text: string, r: number, size: number, font = RIM_FONT): number {
+  const { g } = ctx2d(4);
+  g.font = `bold ${size}px ${font}`;
+  let w = 0;
+  for (const ch of text) w += g.measureText(ch).width * RIM_SPACING;
+  return w / r;
+}
+
+/** 1 = ink: `text` curved along radius r around angle `mid`, in an n x n grid. */
+export function arcTextMask(n: number, r: number, size: number, mid: number, text: string, font = RIM_FONT): Uint8Array {
+  const { g } = ctx2d(n);
+  g.fillStyle = '#000';
+  arcTextAt(g, text, n / 2, n / 2, r, size, mid, font, RIM_SPACING);
+  const d = g.getImageData(0, 0, n, n).data;
+  const m = new Uint8Array(n * n);
+  for (let i = 0; i < n * n; i++) m[i] = d[i * 4 + 3] >= 128 ? 1 : 0;
+  return m;
 }
 
 /** Badge artwork drawn directly in filament colors (so quantization is exact). */

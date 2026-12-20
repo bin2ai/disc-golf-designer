@@ -14,7 +14,8 @@ import { guideMarkdown, printSettingsTable, type GuideInput } from './export/gui
 import { meshToStl } from './export/stl';
 import { buildThreeMf } from './export/threemf';
 import { Preview3D } from './ui/preview3d';
-import { blobToDataUrl, cropRaster, DEFAULT_CROP, DEFAULT_TEXT, loadImage, textRaster, type Crop, type TextArt } from './ui/raster';
+import { arcTextMask, arcTextSpan, blobToDataUrl, cropRaster, DEFAULT_CROP, DEFAULT_TEXT, loadImage, textRaster, type Crop, type TextArt } from './ui/raster';
+import { contrastLabel, quietestArc, stampText } from './core/rimtext';
 
 // ---------------------------------------------------------------- state
 
@@ -39,6 +40,8 @@ interface State {
   colorMatch: 'regions' | 'nearest';
   /** Per art color (aligned with `art`): keep only its large areas (no specks). */
   largeOnly: boolean[];
+  /** Small name lettering curved along the rim of the art. */
+  rimName: RimName;
   settings: PrintSettings;
   matchWeight: boolean;
   targetWeight: number;
@@ -46,6 +49,17 @@ interface State {
   prompt: string;
   priceOverrides: Record<string, number>;
 }
+
+interface RimName {
+  on: boolean;
+  text: string; // empty = the design name
+  sizeMm: number; // letter height
+  angle: number | null; // degrees, 0 = top, clockwise; null = find the quietest spot
+  color: number | null; // slot label; null = automatic
+  outline: boolean; // colored border around the letters
+  outlineColor: number | null; // slot label; null = most contrasting with the background
+}
+const DEFAULT_RIM: RimName = { on: false, text: '', sizeMm: 5, angle: null, color: null, outline: true, outlineColor: null };
 
 const STORE_KEY = 'dgd.v3.state'; // v3: PDGA mold geometry (v2 used invented presets)
 const KEY_STORE = 'dgd.v2.openaiKey';
@@ -72,6 +86,7 @@ function defaultState(): State {
     cleanLevel: 1,
     colorMatch: 'regions',
     largeOnly: [],
+    rimName: { ...DEFAULT_RIM },
     settings: { ...DEFAULT_SETTINGS },
     matchWeight: true,
     targetWeight: defaultTarget(m.id),
@@ -96,7 +111,7 @@ function loadState(): State {
     const raw = localStorage.getItem(STORE_KEY);
     if (raw) {
       const st = JSON.parse(raw);
-      return { ...defaultState(), ...st, settings: { ...DEFAULT_SETTINGS, ...st.settings } };
+      return { ...defaultState(), ...st, rimName: { ...DEFAULT_RIM, ...st.rimName }, settings: { ...DEFAULT_SETTINGS, ...st.settings } };
     }
   } catch { /* ignore */ }
   return defaultState();
@@ -184,6 +199,39 @@ let R: Result | null = null;
 /** Largest speck "Large areas only" removes; bigger pieces are real parts of the fill. */
 const LARGE_ONLY_MAX_MM2 = 8;
 
+/** Last placement of the rim name, shown in the Colors tab. */
+let rimSpot: { angleDeg: number; busy: number } | null = null;
+
+function rimText(): string { return (S.rimName.text || S.name).trim().toUpperCase(); }
+
+function stampRimName(grid: LabelGrid, n: number, circlePx: number, pixelSize: number, mask: Uint8Array): boolean {
+  rimSpot = null;
+  const txt = rimText();
+  if (!S.rimName.on || !txt) return false;
+  const cap = S.rimName.sizeMm / pixelSize; // letter height in cells
+  const font = cap / 0.72; // cap height of a bold sans is ~0.72 em
+  const r = circlePx / 2 - 0.6 / pixelSize - cap / 2; // 0.6 mm in from the art edge
+  const halo = Math.max(1, Math.round(0.6 / pixelSize));
+  const span = arcTextSpan(txt, r, font) + (4 * halo + 2) / r;
+  const fixed = S.rimName.angle === null ? null : ((S.rimName.angle - 90) * Math.PI) / 180;
+  const spot = quietestArc(grid, r - cap / 2 - 2 * halo, r + cap / 2 + 2 * halo, span, fixed, mask);
+  const pick = (v: number | null) => (v !== null && v < spools().length ? v : null);
+  let label: number, ring: number;
+  if (S.rimName.outline) {
+    // Outline = strongest contrast with the background (black on a white disc);
+    // fill = strongest contrast with the background among the rest (red / blue).
+    ring = pick(S.rimName.outlineColor) ?? contrastLabel(hexes(), spot.background);
+    label = pick(S.rimName.color) ?? contrastLabel(hexes(), spot.background, [ring]);
+  } else {
+    label = pick(S.rimName.color) ?? contrastLabel(hexes(), spot.background);
+    ring = spot.background;
+  }
+  const gap = ring === spot.background ? 0 : Math.max(1, Math.round(0.4 / pixelSize));
+  stampText(grid, arcTextMask(n, r, font, spot.angle, txt), label, ring, halo, mask, spot.background, gap);
+  rimSpot = { angleDeg: Math.round(((spot.angle * 180) / Math.PI + 90 + 360) % 360), busy: spot.busy };
+  return true;
+}
+
 function computeGrid(pixelSize: number): { grid: LabelGrid | null; islands: number } {
   if (S.source === 'none' || activeArt().length === 0) return { grid: null, islands: 0 };
   const opts = buildOpts(pixelSize);
@@ -201,7 +249,8 @@ function computeGrid(pixelSize: number): { grid: LabelGrid | null; islands: numb
   let strays = 0;
   const maxSpeck = Math.round(LARGE_ONLY_MAX_MM2 / (pixelSize * pixelSize));
   activeArt().forEach((_, i) => { if (S.largeOnly[i]) strays += keepLargeRegions(grid, i + 1, 0.02, maxSpeck); });
-  if (strays) removePinches(grid); // keeps every part watertight
+  const rim = stampRimName(grid, n, circlePx, pixelSize, mask);
+  if (strays || rim) removePinches(grid); // keeps every part watertight
   return { grid, islands: islandsRemoved + strays };
 }
 
@@ -536,7 +585,7 @@ function renderDisc(): void {
     }, 80);
   }
   $('#resetShape').onclick = () => { S.params = { ...mold().params }; renderDisc(); schedule(0); };
-  $<HTMLInputElement>('#name').oninput = (e) => { S.name = (e.target as HTMLInputElement).value; save(); };
+  $<HTMLInputElement>('#name').oninput = (e) => { S.name = (e.target as HTMLInputElement).value; if (S.rimName.on && !S.rimName.text) schedule(300); else save(); };
 }
 
 // ---------------------------------------------------------------- Art tab
@@ -784,6 +833,18 @@ function renderColors(): void {
     <div class="note">Layers of art. Deeper = more opaque colors (use 0.8-1.0 mm for light art on a dark disc), but more color changes.</div>
     <label class="f">Resolution</label>
     ${seg('px', [['0.5', 'Bold 0.5 mm'], ['0.4', 'Standard 0.4'], ['0.3', 'Fine 0.3']], String(S.pixelSize))}
+    <h2>Name on the rim</h2>
+    <label class="f"><input type="checkbox" id="rimon" ${S.rimName.on ? 'checked' : ''}/> Curve the disc's name along the edge of the art</label>
+    ${S.rimName.on ? `<label class="f">Text</label><input type="text" id="rimtext" value="${esc(S.rimName.text)}" placeholder="${esc(S.name)}" maxlength="30" />
+    ${slider('rimsize', 'Letter height', S.rimName.sizeMm, 3.5, 8, 0.5, ' mm', 'About 5 mm reads well from arm\'s length; under 4 mm the letters start to clog.')}
+    <label class="f">Position</label>
+    ${seg('rimpos', [['auto', 'Quietest spot'], ['manual', 'Choose']], S.rimName.angle === null ? 'auto' : 'manual')}
+    ${S.rimName.angle !== null ? slider('rimang', 'Angle (0 = top, clockwise)', S.rimName.angle, 0, 355, 5, '°') : ''}
+    <label class="f">Letter color</label><select id="rimcolor"><option value="">Automatic</option>${spools().map((sp, i) => `<option value="${i}" ${S.rimName.color === i ? 'selected' : ''}>${i + 1}: ${esc(spoolLabel(sp))}</option>`).join('')}</select>
+    <label class="f"><input type="checkbox" id="rimol" ${S.rimName.outline ? 'checked' : ''}/> Outline the letters (easier to read)</label>
+    ${S.rimName.outline ? `<select id="rimolc"><option value="">Outline: automatic</option>${spools().map((sp, i) => `<option value="${i}" ${S.rimName.outlineColor === i ? 'selected' : ''}>Outline ${i + 1}: ${esc(spoolLabel(sp))}</option>`).join('')}</select>` : ''}
+    <div class="note" id="rimnote">${rimSpot ? `Placed at ${rimSpot.angleDeg}°, where ${Math.round((1 - rimSpot.busy) * 100)}% of the rim is one color.` : ''} ${S.rimName.outline ? 'The outline is about 0.6 mm wide, drawn outside the letters, so they keep their full stroke.' : 'Letters get a thin border in the background color so they stay separate from the art.'}</div>` : ''}
+    <h2>Speck cleanup</h2>
     ${slider('clean', 'Speck cleanup', S.cleanLevel, 0, 3, 1, '', 'Merges details too small for a 0.4 mm nozzle to print cleanly (aim for features of 0.8 mm or more).')}
   `;
   swatchGroup(S.body, (s) => { S.body = s; renderColors(); schedule(0); }, $('#sw-body'), { bodyOnly: true });
@@ -817,6 +878,21 @@ function renderColors(): void {
   };
   const auto = $('#auto');
   if (auto) auto.onclick = () => { autoColors(); schedule(0); toast('Colors matched to the closest filaments.'); };
+  const rimOn = $<HTMLInputElement>('#rimon');
+  if (rimOn) rimOn.onchange = () => { S.rimName.on = rimOn.checked; renderColors(); schedule(0); };
+  const rimT = document.querySelector<HTMLInputElement>('#rimtext');
+  if (rimT) rimT.oninput = () => { S.rimName.text = rimT.value; schedule(300); };
+  const rimC = document.querySelector<HTMLSelectElement>('#rimcolor');
+  if (rimC) rimC.onchange = () => { S.rimName.color = rimC.value === '' ? null : Number(rimC.value); schedule(0); };
+  const rimOl = document.querySelector<HTMLInputElement>('#rimol');
+  if (rimOl) rimOl.onchange = () => { S.rimName.outline = rimOl.checked; renderColors(); schedule(0); };
+  const rimOlc = document.querySelector<HTMLSelectElement>('#rimolc');
+  if (rimOlc) rimOlc.onchange = () => { S.rimName.outlineColor = rimOlc.value === '' ? null : Number(rimOlc.value); schedule(0); };
+  if (S.rimName.on) {
+    bindSeg('rimpos', (v) => { S.rimName.angle = v === 'auto' ? null : (rimSpot?.angleDeg ?? 0); renderColors(); schedule(0); });
+    bindSlider('rimsize', ' mm', (v) => { S.rimName.sizeMm = v; schedule(200); });
+    if (S.rimName.angle !== null) bindSlider('rimang', '°', (v) => { S.rimName.angle = v; schedule(200); });
+  }
   bindSeg('depth', (v) => { S.artDepth = parseFloat(v); schedule(0); });
   bindSeg('px', (v) => { S.pixelSize = parseFloat(v); schedule(0); });
   bindSeg('cmatch', (v) => { S.colorMatch = v as 'regions' | 'nearest'; schedule(0); });

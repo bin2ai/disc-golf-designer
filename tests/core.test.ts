@@ -349,3 +349,24 @@ describe('slicer-grade topology', () => {
     }
   });
 });
+
+describe('name on the rim', () => {
+  it('finds the calm part of the rim and stamps outlined letters there', async () => {
+    const { quietestArc, contrastLabel, stampText } = await import('../src/core/rimtext');
+    const n = 100, labels = new Uint8Array(n * n);
+    // busy checkerboard everywhere except the top of the disc
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (y > 30 && (x + y) % 2) labels[y * n + x] = 3;
+    const g = { width: n, height: n, labels };
+    const spot = quietestArc(g, 38, 46, 0.8);
+    expect(Math.abs(spot.angle + Math.PI / 2)).toBeLessThan(0.5); // near the top
+    expect(spot.background).toBe(0);
+    const pal = ['#FFFFFF', '#ED0000', '#0A2989', '#000000'];
+    const ring = contrastLabel(pal, 0);
+    expect(ring).toBe(3); // black outline on white
+    expect(contrastLabel(pal, 0, [ring])).toBe(1); // red fill, not navy (too close to black)
+    const text = new Uint8Array(n * n); text[8 * n + 50] = 1;
+    stampText(g, text, 1, 3, 1);
+    expect(labels[8 * n + 50]).toBe(1);
+    expect(labels[8 * n + 51]).toBe(3);
+  });
+});
