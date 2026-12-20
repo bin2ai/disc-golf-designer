@@ -146,13 +146,16 @@ export function mapByRegions(img: Raster, palette: string[], mask?: Uint8Array):
     }
     return false;
   };
+  const labs = palette.map(hexToLab);
+  // A gray between black and white is real art, not anti-aliasing, when the user
+  // loaded a filament that matches it (a gray spool): never drop it as a blend.
+  const hasOwnFilament = (c: Lab): boolean => labs.some((p) => labDist2(c, p) < 20 * 20);
   const kept: Lab[] = [];
   distinct.forEach((c, i) => {
     if (kept.length >= palette.length) return;
-    if (i >= 2 && isBlend(c.center, distinct.slice(0, i).map((d) => d.center))) return;
+    if (i >= 2 && !hasOwnFilament(c.center) && isBlend(c.center, distinct.slice(0, i).map((d) => d.center))) return;
     kept.push(c.center);
   });
-  const labs = palette.map(hexToLab);
   // Brute-force the best one-to-one assignment (at most 4 filaments -> 24 options).
   let best: number[] = [];
   let bestCost = Infinity;

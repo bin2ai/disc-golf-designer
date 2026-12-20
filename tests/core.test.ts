@@ -128,6 +128,12 @@ describe('region color matching', () => {
     expect([0, 3]).toContain(col(37)); // gray -> white or black, never blue/red
   });
 
+  it('keeps a real gray when a gray filament is loaded (3-tone portrait)', () => {
+    const img = flat([[250, 250, 250], [250, 250, 250], [147, 147, 147], [5, 5, 5], [144, 255, 26]]);
+    const grayPal = ['#FFFFFF', '#90FF1A', '#939393', '#000000'];
+    expect([...new Set(mapByRegions(img, grayPal).labels)].sort()).toEqual([0, 1, 2, 3]);
+  });
+
   it('a black-and-white image uses only two filaments', () => {
     const img = flat([[250, 250, 250], [10, 10, 10]]);
     expect([...new Set(mapByRegions(img, pal).labels)].sort()).toEqual([0, 3]);
