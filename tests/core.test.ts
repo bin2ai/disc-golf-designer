@@ -5,7 +5,7 @@ import { estimate, infillForWeight, DEFAULT_SETTINGS, type EstimateInput } from 
 import { extrudeInto, manifoldReport, signedVolume, type Mesh } from '../src/core/mesh';
 import { ALL_MOLDS, MOLDS, MINI, getMold } from '../src/core/molds';
 import { buildProfile, overhangReport, revolvedVolume } from '../src/core/profile';
-import { circleMask, cleanup, mapToPalette, mapByRegions, autoPalette, removePinches, type Raster } from '../src/core/quantize';
+import { circleMask, cleanup, mapToPalette, mapByRegions, keepLargeRegions, autoPalette, removePinches, type Raster } from '../src/core/quantize';
 import { runChecks } from '../src/core/checks';
 import { buildThreeMf } from '../src/export/threemf';
 import { meshToStl } from '../src/export/stl';
@@ -131,6 +131,20 @@ describe('region color matching', () => {
   it('a black-and-white image uses only two filaments', () => {
     const img = flat([[250, 250, 250], [10, 10, 10]]);
     expect([...new Set(mapByRegions(img, pal).labels)].sort()).toEqual([0, 3]);
+  });
+});
+
+describe('large areas only', () => {
+  it('removes stray specks of one color and leaves its big area and other colors alone', () => {
+    const n = 30, labels = new Uint8Array(n * n).fill(0);
+    for (let y = 0; y < 15; y++) for (let x = 0; x < 15; x++) labels[y * n + x] = 2; // flag field
+    labels[20 * n + 20] = 2; labels[20 * n + 21] = 2; // stray blue speck in the art
+    labels[25 * n + 5] = 3; // a tiny black detail (another color)
+    const g = { width: n, height: n, labels };
+    expect(keepLargeRegions(g, 2)).toBe(1);
+    expect(labels[20 * n + 20]).toBe(0);
+    expect(labels[5 * n + 5]).toBe(2);
+    expect(labels[25 * n + 5]).toBe(3);
   });
 });
 

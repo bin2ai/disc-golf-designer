@@ -7,7 +7,7 @@ import { artGridSize, buildDisc, volumeModel, DEFAULT_BUILD, type BuildOptions }
 import { estimate, formatDuration, infillForWeight, DEFAULT_SETTINGS, type Estimate, type EstimateInput, type InfillPattern, type PrintSettings } from './core/estimate';
 import { ALL_MOLDS, flightEst, getMold, type MoldCategory, type MoldParams } from './core/molds';
 import { buildProfile, overhangReport, sourcePrintProfile, type ShoulderMode } from './core/profile';
-import { autoPalette, circleMask, cleanup, mapByRegions, mapToPalette, type LabelGrid } from './core/quantize';
+import { autoPalette, circleMask, cleanup, keepLargeRegions, mapByRegions, mapToPalette, removePinches, type LabelGrid } from './core/quantize';
 import { FILAMENTS, getFilament, spoolHex, spoolLabel, spoolsForFamily, type Spool } from './data/filaments';
 import { getPrinter, PRINTERS } from './data/printers';
 import { guideMarkdown, printSettingsTable, type GuideInput } from './export/guide';
@@ -37,6 +37,8 @@ interface State {
   pixelSize: number;
   cleanLevel: number; // 0..3
   colorMatch: 'regions' | 'nearest';
+  /** Per art color (aligned with `art`): keep only its large areas (no specks). */
+  largeOnly: boolean[];
   settings: PrintSettings;
   matchWeight: boolean;
   targetWeight: number;
@@ -69,6 +71,7 @@ function defaultState(): State {
     pixelSize: 0.4,
     cleanLevel: 1,
     colorMatch: 'regions',
+    largeOnly: [],
     settings: { ...DEFAULT_SETTINGS },
     matchWeight: true,
     targetWeight: defaultTarget(m.id),
@@ -192,7 +195,10 @@ function computeGrid(pixelSize: number): { grid: LabelGrid | null; islands: numb
   const lvl = CLEAN[S.cleanLevel];
   const minPx = Math.max(1, Math.round(lvl.minIslandMm2 / (pixelSize * pixelSize)));
   const { grid, islandsRemoved } = cleanup(g0, { modePasses: lvl.modePasses, minIslandPx: minPx }, mask);
-  return { grid, islands: islandsRemoved };
+  let strays = 0;
+  activeArt().forEach((_, i) => { if (S.largeOnly[i]) strays += keepLargeRegions(grid, i + 1); });
+  if (strays) removePinches(grid); // keeps every part watertight
+  return { grid, islands: islandsRemoved + strays };
 }
 
 function compute(): void {
@@ -756,6 +762,7 @@ function renderColors(): void {
       <details><summary>Change color</summary><div id="sw-body"></div></details></div></div>
     ${art.map((s, i) => `<div class="card slot"><div class="num">${i + 2}</div><div><div class="name"><span class="dot" style="background:${spoolHex(s)}"></span>Art ${i + 1}: ${esc(spoolLabel(s))} <span class="muted" id="pct-${i + 1}"></span></div>
       <details><summary>Change color</summary><div id="sw-${i}"></div></details>
+      <label class="f" style="margin-top:6px"><input type="checkbox" data-large="${i}" ${S.largeOnly[i] ? 'checked' : ''}/> Large areas only (remove stray specks of this color)</label>
       <div class="row" style="margin-top:6px"><button class="btn" data-rm="${i}">Remove</button></div></div></div>`).join('')}
     <div class="row">
       ${art.length < maxArt() && S.source !== 'none' ? `<button class="btn" id="addc">+ Add art color</button>` : ''}
@@ -788,7 +795,8 @@ function renderColors(): void {
     renderColors();
     schedule(0);
   };
-  panel.querySelectorAll<HTMLButtonElement>('[data-rm]').forEach((b) => (b.onclick = () => { S.art.splice(Number(b.dataset.rm), 1); renderColors(); schedule(0); }));
+  panel.querySelectorAll<HTMLButtonElement>('[data-rm]').forEach((b) => (b.onclick = () => { S.art.splice(Number(b.dataset.rm), 1); S.largeOnly.splice(Number(b.dataset.rm), 1); renderColors(); schedule(0); }));
+  panel.querySelectorAll<HTMLInputElement>('[data-large]').forEach((el) => (el.onchange = () => { S.largeOnly[Number(el.dataset.large)] = el.checked; schedule(0); }));
   const add = $('#addc');
   if (add) add.onclick = () => {
     const used = new Set(spools().map(spoolHex));

@@ -296,6 +296,49 @@ export interface CleanupOptions {
   minIslandPx: number;
 }
 
+/**
+ * "Large areas only" for one color: remove every region of `label` smaller than
+ * `fraction` of that color's largest region, merging it into the neighbor it touches
+ * most. Used for fill colors (a flag field) whose stray specks show up inside line art.
+ * Returns the number of regions removed.
+ */
+export function keepLargeRegions(g: LabelGrid, label: number, fraction = 0.02): number {
+  const { width: w, height: h, labels } = g;
+  const comp = new Int32Array(w * h).fill(-1);
+  const regions: { members: number[]; nb: Map<number, number> }[] = [];
+  const stack: number[] = [];
+  for (let s = 0; s < w * h; s++) {
+    if (labels[s] !== label || comp[s] !== -1) continue;
+    const members: number[] = [];
+    const nb = new Map<number, number>();
+    comp[s] = regions.length;
+    stack.push(s);
+    while (stack.length) {
+      const i = stack.pop()!;
+      members.push(i);
+      const x = i % w, y = (i / w) | 0;
+      for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1]) {
+        if (j < 0) continue;
+        if (labels[j] === label) {
+          if (comp[j] === -1) { comp[j] = regions.length; stack.push(j); }
+        } else nb.set(labels[j], (nb.get(labels[j]) ?? 0) + 1);
+      }
+    }
+    regions.push({ members, nb });
+  }
+  if (!regions.length) return 0;
+  const largest = Math.max(...regions.map((r) => r.members.length));
+  let removed = 0;
+  for (const r of regions) {
+    if (r.members.length >= largest * fraction || r.nb.size === 0) continue;
+    let best = 0, bc = -1;
+    for (const [l, c] of r.nb) if (c > bc) { bc = c; best = l; }
+    for (const i of r.members) labels[i] = best;
+    removed++;
+  }
+  return removed;
+}
+
 export function cleanup(g: LabelGrid, opts: CleanupOptions, mask?: Uint8Array): { grid: LabelGrid; islandsRemoved: number } {
   let cur = g;
   for (let i = 0; i < opts.modePasses; i++) cur = modeFilter(cur, mask);
