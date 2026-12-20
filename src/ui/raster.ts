@@ -52,9 +52,10 @@ export const DEFAULT_TEXT: TextArt = { main: 'ACE', top: 'DISC GOLF DESIGNER', b
 
 /** Draw `text` along a circle of radius r, centered on angle `mid` (canvas radians).
  * Upper half reads clockwise; lower half reads counter-clockwise so it stays upright. */
-function arcTextAt(g: CanvasRenderingContext2D, text: string, cx: number, cy: number, r: number, size: number, mid: number, font: string, spacing = 1.08): void {
+function arcTextAt(g: CanvasRenderingContext2D, text: string, cx: number, cy: number, r: number, size: number, mid: number, font: string, spacing = 1.08, outward?: boolean): void {
   if (!text) return;
-  const top = Math.sin(mid) <= 0;
+  // top = letter tops face the edge (reads clockwise); otherwise bottoms face the edge.
+  const top = outward ?? Math.sin(mid) <= 0;
   g.font = `bold ${size}px ${font}`;
   g.textAlign = 'center';
   g.textBaseline = 'middle';
@@ -89,11 +90,13 @@ export function arcTextSpan(text: string, r: number, size: number, font = RIM_FO
   return w / r;
 }
 
-/** 1 = ink: `text` curved along radius r around angle `mid`, in an n x n grid. */
-export function arcTextMask(n: number, r: number, size: number, mid: number, text: string, font = RIM_FONT): Uint8Array {
+/** 1 = ink: `text` curved along radius r around angle `mid`, in an n x n grid.
+ * `outward`: true = letter tops toward the edge, false = bottoms toward the edge,
+ * undefined = whichever reads upright there. */
+export function arcTextMask(n: number, r: number, size: number, mid: number, text: string, font = RIM_FONT, outward?: boolean): Uint8Array {
   const { g } = ctx2d(n);
   g.fillStyle = '#000';
-  arcTextAt(g, text, n / 2, n / 2, r, size, mid, font, RIM_SPACING);
+  arcTextAt(g, text, n / 2, n / 2, r, size, mid, font, RIM_SPACING, outward);
   const d = g.getImageData(0, 0, n, n).data;
   const m = new Uint8Array(n * n);
   for (let i = 0; i < n * n; i++) m[i] = d[i * 4 + 3] >= 128 ? 1 : 0;

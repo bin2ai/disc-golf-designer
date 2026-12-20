@@ -58,8 +58,9 @@ interface RimName {
   color: number | null; // slot label; null = automatic
   outline: boolean; // colored border around the letters
   outlineColor: number | null; // slot label; null = most contrasting with the background
+  facing: 'auto' | 'tops' | 'bottoms'; // which side of the letters faces the edge
 }
-const DEFAULT_RIM: RimName = { on: false, text: '', sizeMm: 5, angle: null, color: null, outline: true, outlineColor: null };
+const DEFAULT_RIM: RimName = { on: false, text: '', sizeMm: 5, angle: null, color: null, outline: true, outlineColor: null, facing: 'auto' };
 
 const STORE_KEY = 'dgd.v3.state'; // v3: PDGA mold geometry (v2 used invented presets)
 const KEY_STORE = 'dgd.v2.openaiKey';
@@ -227,7 +228,7 @@ function stampRimName(grid: LabelGrid, n: number, circlePx: number, pixelSize: n
     ring = spot.background;
   }
   const gap = ring === spot.background ? 0 : Math.max(1, Math.round(0.4 / pixelSize));
-  stampText(grid, arcTextMask(n, r, font, spot.angle, txt), label, ring, halo, mask, spot.background, gap);
+  stampText(grid, arcTextMask(n, r, font, spot.angle, txt, undefined, S.rimName.facing === 'auto' ? undefined : S.rimName.facing === 'tops'), label, ring, halo, mask, spot.background, gap);
   rimSpot = { angleDeg: Math.round(((spot.angle * 180) / Math.PI + 90 + 360) % 360), busy: spot.busy };
   return true;
 }
@@ -840,6 +841,8 @@ function renderColors(): void {
     <label class="f">Position</label>
     ${seg('rimpos', [['auto', 'Quietest spot'], ['manual', 'Choose']], S.rimName.angle === null ? 'auto' : 'manual')}
     ${S.rimName.angle !== null ? slider('rimang', 'Angle (0 = top, clockwise)', S.rimName.angle, 0, 355, 5, '°') : ''}
+    <label class="f">Letters face</label>
+    ${seg('rimface', [['auto', 'Upright'], ['tops', 'Tops to edge'], ['bottoms', 'Bottoms to edge']], S.rimName.facing)}
     <label class="f">Letter color</label><select id="rimcolor"><option value="">Automatic</option>${spools().map((sp, i) => `<option value="${i}" ${S.rimName.color === i ? 'selected' : ''}>${i + 1}: ${esc(spoolLabel(sp))}</option>`).join('')}</select>
     <label class="f"><input type="checkbox" id="rimol" ${S.rimName.outline ? 'checked' : ''}/> Outline the letters (easier to read)</label>
     ${S.rimName.outline ? `<select id="rimolc"><option value="">Outline: automatic</option>${spools().map((sp, i) => `<option value="${i}" ${S.rimName.outlineColor === i ? 'selected' : ''}>Outline ${i + 1}: ${esc(spoolLabel(sp))}</option>`).join('')}</select>` : ''}
@@ -890,6 +893,7 @@ function renderColors(): void {
   if (rimOlc) rimOlc.onchange = () => { S.rimName.outlineColor = rimOlc.value === '' ? null : Number(rimOlc.value); schedule(0); };
   if (S.rimName.on) {
     bindSeg('rimpos', (v) => { S.rimName.angle = v === 'auto' ? null : (rimSpot?.angleDeg ?? 0); renderColors(); schedule(0); });
+    bindSeg('rimface', (v) => { S.rimName.facing = v as RimName['facing']; schedule(0); });
     bindSlider('rimsize', ' mm', (v) => { S.rimName.sizeMm = v; schedule(200); });
     if (S.rimName.angle !== null) bindSlider('rimang', '°', (v) => { S.rimName.angle = v; schedule(200); });
   }
