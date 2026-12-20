@@ -7,7 +7,7 @@ import { artGridSize, buildDisc, volumeModel, DEFAULT_BUILD, type BuildOptions }
 import { estimate, formatDuration, infillForWeight, DEFAULT_SETTINGS, type Estimate, type EstimateInput, type InfillPattern, type PrintSettings } from './core/estimate';
 import { ALL_MOLDS, flightEst, getMold, type MoldCategory, type MoldParams } from './core/molds';
 import { buildProfile, overhangReport, sourcePrintProfile, type ShoulderMode } from './core/profile';
-import { autoPalette, circleMask, cleanup, mapToPalette, type LabelGrid } from './core/quantize';
+import { autoPalette, circleMask, cleanup, mapByRegions, mapToPalette, type LabelGrid } from './core/quantize';
 import { FILAMENTS, getFilament, spoolHex, spoolLabel, spoolsForFamily, type Spool } from './data/filaments';
 import { getPrinter, PRINTERS } from './data/printers';
 import { guideMarkdown, printSettingsTable, type GuideInput } from './export/guide';
@@ -36,6 +36,7 @@ interface State {
   artDepth: number;
   pixelSize: number;
   cleanLevel: number; // 0..3
+  colorMatch: 'regions' | 'nearest';
   settings: PrintSettings;
   matchWeight: boolean;
   targetWeight: number;
@@ -67,6 +68,7 @@ function defaultState(): State {
     artDepth: 0.6,
     pixelSize: 0.4,
     cleanLevel: 1,
+    colorMatch: 'regions',
     settings: { ...DEFAULT_SETTINGS },
     matchWeight: true,
     targetWeight: defaultTarget(m.id),
@@ -186,7 +188,7 @@ function computeGrid(pixelSize: number): { grid: LabelGrid | null; islands: numb
   else if (image) raster = cropRaster(image, n, circlePx, S.crop);
   else return { grid: null, islands: 0 };
   const mask = circleMask(n, n, circlePx / 2);
-  const g0 = mapToPalette(raster, hexes(), mask);
+  const g0 = S.source === 'image' && S.colorMatch === 'regions' ? mapByRegions(raster, hexes(), mask) : mapToPalette(raster, hexes(), mask);
   const lvl = CLEAN[S.cleanLevel];
   const minPx = Math.max(1, Math.round(lvl.minIslandMm2 / (pixelSize * pixelSize)));
   const { grid, islandsRemoved } = cleanup(g0, { modePasses: lvl.modePasses, minIslandPx: minPx }, mask);
@@ -760,6 +762,9 @@ function renderColors(): void {
       ${S.source === 'image' && image ? `<button class="btn primary" id="auto">Auto-match colors</button>` : ''}
     </div>
     <div class="note">${printer().amsName} holds ${printer().colorSlots} spools, so up to ${maxArt()} art colors. Every color must be the same material family so the art fuses to the disc.</div>
+    ${S.source === 'image' ? `<label class="f">Color matching</label>
+    ${seg('cmatch', [['regions', 'By region (recommended)'], ['nearest', 'Nearest color']], S.colorMatch)}
+    <div class="note">By region: each color area of the image gets its own filament, even when no filament is close (navy → the light blue). Nearest: every pixel takes the closest filament color.</div>` : ''}
     <h2>Print detail</h2>
     <label class="f">Art depth</label>
     ${seg('depth', [['0.4', '0.4 mm · 2'], ['0.6', '0.6 mm · 3'], ['0.8', '0.8 mm · 4'], ['1', '1.0 mm · 5']], String(S.artDepth))}
@@ -796,6 +801,7 @@ function renderColors(): void {
   if (auto) auto.onclick = () => { autoColors(); schedule(0); toast('Colors matched to the closest filaments.'); };
   bindSeg('depth', (v) => { S.artDepth = parseFloat(v); schedule(0); });
   bindSeg('px', (v) => { S.pixelSize = parseFloat(v); schedule(0); });
+  bindSeg('cmatch', (v) => { S.colorMatch = v as 'regions' | 'nearest'; schedule(0); });
   bindSlider('clean', '', (v) => (S.cleanLevel = v), 60);
   updateColorStats();
 }

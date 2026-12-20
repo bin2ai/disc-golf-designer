@@ -108,6 +108,90 @@ function kmeans(samples: Lab[], k: number, iters = 12): { center: Lab; count: nu
   return centers.map((center, i) => ({ center, count: counts[i] }));
 }
 
+/**
+ * Region mapping: cluster the image into as many colors as there are filaments, then give
+ * each cluster its own filament (one-to-one, lowest total color distance). This keeps
+ * distinct image regions distinct even when a filament is far from the image color
+ * (a navy flag field becomes the light-blue filament instead of merging into black).
+ * Clusters that are tiny or near-duplicates are dropped first, so a 2-color image
+ * still uses only 2 filaments.
+ */
+export function mapByRegions(img: Raster, palette: string[], mask?: Uint8Array): LabelGrid {
+  const samples: Lab[] = [];
+  const step = Math.max(1, Math.floor((img.width * img.height) / 40000));
+  for (let i = 0; i < img.width * img.height; i += step) {
+    if (mask && !mask[i]) continue;
+    if (img.data[i * 4 + 3] < 128) continue;
+    samples.push(rgbToLab([img.data[i * 4], img.data[i * 4 + 1], img.data[i * 4 + 2]]));
+  }
+  if (samples.length === 0 || palette.length <= 1) return mapToPalette(img, palette, mask);
+  // Two spare clusters soak up anti-aliasing and shading; then drop clusters that are
+  // only a blend of two bigger ones (gray between black and white, dark-red edges).
+  const raw = kmeans(samples, palette.length + 2, 15).sort((x, y) => y.count - x.count);
+  const distinct: { center: Lab; count: number }[] = [];
+  for (const c of raw) {
+    if (c.count < samples.length * 0.005) continue; // noise
+    if (distinct.some((k) => labDist2(k.center, c.center) < 15 * 15)) continue; // same color twice
+    distinct.push(c);
+  }
+  const isBlend = (c: Lab, bigger: Lab[]): boolean => {
+    for (let i = 0; i < bigger.length; i++) for (let j = i + 1; j < bigger.length; j++) {
+      const a = bigger[i], b = bigger[j];
+      const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+      const len2 = ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2;
+      const t = ((c[0] - a[0]) * ab[0] + (c[1] - a[1]) * ab[1] + (c[2] - a[2]) * ab[2]) / len2;
+      if (t <= 0.05 || t >= 0.95) continue;
+      const p: Lab = [a[0] + t * ab[0], a[1] + t * ab[1], a[2] + t * ab[2]];
+      if (labDist2(c, p) < 18 * 18) return true;
+    }
+    return false;
+  };
+  const kept: Lab[] = [];
+  distinct.forEach((c, i) => {
+    if (kept.length >= palette.length) return;
+    if (i >= 2 && isBlend(c.center, distinct.slice(0, i).map((d) => d.center))) return;
+    kept.push(c.center);
+  });
+  const labs = palette.map(hexToLab);
+  // Brute-force the best one-to-one assignment (at most 4 filaments -> 24 options).
+  let best: number[] = [];
+  let bestCost = Infinity;
+  const used = new Array(palette.length).fill(false);
+  const cur: number[] = [];
+  const rec = (i: number, cost: number) => {
+    if (cost >= bestCost) return;
+    if (i === kept.length) { bestCost = cost; best = cur.slice(); return; }
+    for (let p = 0; p < labs.length; p++) {
+      if (used[p]) continue;
+      used[p] = true; cur.push(p);
+      rec(i + 1, cost + Math.sqrt(labDist2(kept[i], labs[p])));
+      used[p] = false; cur.pop();
+    }
+  };
+  rec(0, 0);
+  const n = img.width * img.height;
+  const labels = new Uint8Array(n);
+  const cache = new Map<number, number>();
+  for (let i = 0; i < n; i++) {
+    if ((mask && !mask[i]) || img.data[i * 4 + 3] < 128) { labels[i] = 0; continue; }
+    const r = img.data[i * 4], g = img.data[i * 4 + 1], b = img.data[i * 4 + 2];
+    const key = (r << 16) | (g << 8) | b;
+    let li = cache.get(key);
+    if (li === undefined) {
+      const lab = rgbToLab([r, g, b]);
+      let bi = 0, bd = Infinity;
+      for (let c = 0; c < kept.length; c++) {
+        const d = labDist2(lab, kept[c]);
+        if (d < bd) { bd = d; bi = c; }
+      }
+      li = best[bi];
+      cache.set(key, li);
+    }
+    labels[i] = li;
+  }
+  return { width: img.width, height: img.height, labels };
+}
+
 /** Nearest-palette mapping. Transparent or out-of-mask pixels become the body (0). */
 export function mapToPalette(img: Raster, palette: string[], mask?: Uint8Array): LabelGrid {
   const labs = palette.map(hexToLab);

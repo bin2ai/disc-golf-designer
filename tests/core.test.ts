@@ -5,7 +5,7 @@ import { estimate, infillForWeight, DEFAULT_SETTINGS, type EstimateInput } from 
 import { extrudeInto, manifoldReport, signedVolume, type Mesh } from '../src/core/mesh';
 import { ALL_MOLDS, MOLDS, MINI, getMold } from '../src/core/molds';
 import { buildProfile, overhangReport, revolvedVolume } from '../src/core/profile';
-import { circleMask, cleanup, mapToPalette, autoPalette, removePinches, type Raster } from '../src/core/quantize';
+import { circleMask, cleanup, mapToPalette, mapByRegions, autoPalette, removePinches, type Raster } from '../src/core/quantize';
 import { runChecks } from '../src/core/checks';
 import { buildThreeMf } from '../src/export/threemf';
 import { meshToStl } from '../src/export/stl';
@@ -100,6 +100,37 @@ describe('estimates (calibrated against PrusaSlicer, see docs/VALIDATION.md)', (
       if (sol.reachable) expect(Math.abs(est.discGrams - target)).toBeLessThan(0.5);
       else expect(est.discGrams).toBeGreaterThan(target); // shell alone is heavier than the target
     }
+  });
+});
+
+describe('region color matching', () => {
+  const flat = (cols: number[][]): Raster => {
+    const n = 40, data = new Uint8ClampedArray(n * n * 4);
+    for (let i = 0; i < n * n; i++) data.set([...cols[Math.floor((i % n) / (n / cols.length))], 255], i * 4);
+    return { width: n, height: n, data };
+  };
+  const pal = ['#FFFFFF', '#ED0000', '#5898DD', '#000000']; // TPU for AMS white/red/blue/black
+
+  it('a navy flag field goes to the light-blue filament, not black', () => {
+    const img = flat([[255, 255, 255], [190, 20, 40], [30, 40, 95], [5, 5, 5]]);
+    const near = new Set(mapToPalette(img, pal).labels);
+    expect(near.has(2)).toBe(false); // nearest-color merges navy into black
+    expect([...new Set(mapByRegions(img, pal).labels)].sort()).toEqual([0, 1, 2, 3]);
+  });
+
+  it('gray shading does not steal the slot from a dark navy (line-art flag)', () => {
+    // white 50%, red, black, near-black navy, plus gray anti-aliasing between black and white
+    const img = flat([[250, 250, 250], [250, 250, 250], [250, 250, 250], [200, 20, 30], [5, 5, 5], [29, 31, 69], [150, 150, 150]]);
+    const labels = mapByRegions(img, pal).labels;
+    const n = 40, col = (x: number) => labels[5 * n + x];
+    expect(col(31)).toBe(2); // navy column -> blue filament
+    expect(col(26)).toBe(3); // black column -> black
+    expect([0, 3]).toContain(col(37)); // gray -> white or black, never blue/red
+  });
+
+  it('a black-and-white image uses only two filaments', () => {
+    const img = flat([[250, 250, 250], [10, 10, 10]]);
+    expect([...new Set(mapByRegions(img, pal).labels)].sort()).toEqual([0, 3]);
   });
 });
 
