@@ -146,6 +146,17 @@ describe('large areas only', () => {
     expect(labels[5 * n + 5]).toBe(2);
     expect(labels[25 * n + 5]).toBe(3);
   });
+
+  it('keeps real slivers of the fill (flag between rotor blades) under the size cap', () => {
+    const n = 100, labels = new Uint8Array(n * n).fill(0);
+    for (let y = 0; y < 60; y++) for (let x = 0; x < 100; x++) labels[y * n + x] = 2; // flag field 6000
+    for (let y = 70; y < 73; y++) for (let x = 10; x < 50; x++) labels[y * n + x] = 2; // sliver 120 (<2%)
+    labels[90 * n + 90] = 2; labels[90 * n + 91] = 2; // speck
+    const g = { width: n, height: n, labels };
+    expect(keepLargeRegions(g, 2, 0.02, 89)).toBe(1);
+    expect(labels[71 * n + 20]).toBe(2);
+    expect(labels[90 * n + 90]).toBe(0);
+  });
 });
 
 describe('contours', () => {

@@ -298,11 +298,12 @@ export interface CleanupOptions {
 
 /**
  * "Large areas only" for one color: remove every region of `label` smaller than
- * `fraction` of that color's largest region, merging it into the neighbor it touches
- * most. Used for fill colors (a flag field) whose stray specks show up inside line art.
+ * `fraction` of that color's largest region AND no bigger than `maxPx` cells, merging
+ * it into the neighbor it touches most. The absolute cap keeps real slivers of a fill
+ * (flag showing between rotor blades) while specks inside line art still go. Used for fill colors (a flag field) whose stray specks show up inside line art.
  * Returns the number of regions removed.
  */
-export function keepLargeRegions(g: LabelGrid, label: number, fraction = 0.02): number {
+export function keepLargeRegions(g: LabelGrid, label: number, fraction = 0.02, maxPx = Infinity): number {
   const { width: w, height: h, labels } = g;
   const comp = new Int32Array(w * h).fill(-1);
   const regions: { members: number[]; nb: Map<number, number> }[] = [];
@@ -330,7 +331,7 @@ export function keepLargeRegions(g: LabelGrid, label: number, fraction = 0.02): 
   const largest = Math.max(...regions.map((r) => r.members.length));
   let removed = 0;
   for (const r of regions) {
-    if (r.members.length >= largest * fraction || r.nb.size === 0) continue;
+    if (r.members.length >= largest * fraction || r.members.length > maxPx || r.nb.size === 0) continue;
     let best = 0, bc = -1;
     for (const [l, c] of r.nb) if (c > bc) { bc = c; best = l; }
     for (const i of r.members) labels[i] = best;

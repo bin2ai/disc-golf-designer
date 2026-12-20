@@ -181,6 +181,9 @@ interface Result {
 }
 let R: Result | null = null;
 
+/** Largest speck "Large areas only" removes; bigger pieces are real parts of the fill. */
+const LARGE_ONLY_MAX_MM2 = 8;
+
 function computeGrid(pixelSize: number): { grid: LabelGrid | null; islands: number } {
   if (S.source === 'none' || activeArt().length === 0) return { grid: null, islands: 0 };
   const opts = buildOpts(pixelSize);
@@ -196,7 +199,8 @@ function computeGrid(pixelSize: number): { grid: LabelGrid | null; islands: numb
   const minPx = Math.max(1, Math.round(lvl.minIslandMm2 / (pixelSize * pixelSize)));
   const { grid, islandsRemoved } = cleanup(g0, { modePasses: lvl.modePasses, minIslandPx: minPx }, mask);
   let strays = 0;
-  activeArt().forEach((_, i) => { if (S.largeOnly[i]) strays += keepLargeRegions(grid, i + 1); });
+  const maxSpeck = Math.round(LARGE_ONLY_MAX_MM2 / (pixelSize * pixelSize));
+  activeArt().forEach((_, i) => { if (S.largeOnly[i]) strays += keepLargeRegions(grid, i + 1, 0.02, maxSpeck); });
   if (strays) removePinches(grid); // keeps every part watertight
   return { grid, islands: islandsRemoved + strays };
 }
