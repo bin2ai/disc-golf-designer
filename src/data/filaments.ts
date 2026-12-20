@@ -331,15 +331,18 @@ export function getFilament(id: string): FilamentLine {
 export interface Spool {
   lineId: string;
   color: string; // color name
+  /** The user's actual spool color when it differs from the catalog swatch. */
+  hex?: string;
 }
 
 export function spoolHex(s: Spool): string {
+  if (s.hex) return s.hex;
   const line = getFilament(s.lineId);
   return line.colors.find((c) => c.name === s.color)?.hex ?? '#888888';
 }
 
 export function spoolLabel(s: Spool): string {
-  return `${getFilament(s.lineId).name} ${s.color}`;
+  return `${getFilament(s.lineId).name} ${s.color}${s.hex ? ` (my spool ${s.hex.toUpperCase()})` : ''}`;
 }
 
 /** Every spool whose family matches (multi-material bonding needs the same family). */

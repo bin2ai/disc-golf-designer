@@ -763,9 +763,11 @@ function renderColors(): void {
     <div class="note">${esc(getFilament(S.body.lineId).notes)}</div>
     <h2>AMS slots</h2>
     <div class="card slot"><div class="num">1</div><div><div class="name"><span class="dot" style="background:${spoolHex(S.body)}"></span>Disc body: ${esc(spoolLabel(S.body))}</div>
-      <details><summary>Change color</summary><div id="sw-body"></div></details></div></div>
+      <details><summary>Change color</summary><div id="sw-body"></div></details>
+      <label class="f" style="margin-top:6px">My spool's actual color <input type="color" data-hex="b" value="${spoolHex(S.body)}" style="vertical-align:middle;width:44px;height:26px;border:0;background:none"/>${S.body.hex ? ` <button class="btn" data-hexreset="b">Use catalog color</button>` : ''}</label></div></div>
     ${art.map((s, i) => `<div class="card slot"><div class="num">${i + 2}</div><div><div class="name"><span class="dot" style="background:${spoolHex(s)}"></span>Art ${i + 1}: ${esc(spoolLabel(s))} <span class="muted" id="pct-${i + 1}"></span></div>
       <details><summary>Change color</summary><div id="sw-${i}"></div></details>
+      <label class="f" style="margin-top:6px">My spool's actual color <input type="color" data-hex="${i}" value="${spoolHex(s)}" style="vertical-align:middle;width:44px;height:26px;border:0;background:none"/>${s.hex ? ` <button class="btn" data-hexreset="${i}">Use catalog color</button>` : ''}</label>
       <label class="f" style="margin-top:6px"><input type="checkbox" data-large="${i}" ${S.largeOnly[i] ? 'checked' : ''}/> Large areas only (remove stray specks of this color)</label>
       <div class="row" style="margin-top:6px"><button class="btn" data-rm="${i}">Remove</button></div></div></div>`).join('')}
     <div class="row">
@@ -800,6 +802,10 @@ function renderColors(): void {
     schedule(0);
   };
   panel.querySelectorAll<HTMLButtonElement>('[data-rm]').forEach((b) => (b.onclick = () => { S.art.splice(Number(b.dataset.rm), 1); S.largeOnly.splice(Number(b.dataset.rm), 1); renderColors(); schedule(0); }));
+  const slotRef = (k: string): Spool => (k === 'b' ? S.body : S.art[Number(k)]);
+  const setSlot = (k: string, sp: Spool) => { if (k === 'b') S.body = sp; else S.art[Number(k)] = sp; };
+  panel.querySelectorAll<HTMLInputElement>('[data-hex]').forEach((el) => (el.onchange = () => { setSlot(el.dataset.hex!, { ...slotRef(el.dataset.hex!), hex: el.value }); renderColors(); schedule(0); }));
+  panel.querySelectorAll<HTMLButtonElement>('[data-hexreset]').forEach((b) => (b.onclick = () => { const { hex: _h, ...rest } = slotRef(b.dataset.hexreset!); setSlot(b.dataset.hexreset!, rest); renderColors(); schedule(0); }));
   panel.querySelectorAll<HTMLInputElement>('[data-large]').forEach((el) => (el.onchange = () => { S.largeOnly[Number(el.dataset.large)] = el.checked; schedule(0); }));
   const add = $('#addc');
   if (add) add.onclick = () => {
